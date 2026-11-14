@@ -1,0 +1,14 @@
+code {
+#source_start
+#   define TB_IMPL
+#   include "termbox2.h"
+#source_end
+}
+
+pub let tb_init       = #(@extern) fn () -> c_int { };
+pub let tb_width      = #(@extern) fn () -> c_int { };
+pub let tb_height     = #(@extern) fn () -> c_int { };
+pub let tb_shutdown   = #(@extern) fn () -> c_int { };
+pub let tb_set_cursor = #(@extern) fn (cx: c_int, cy: c_int) -> c_int { };
+pub let tb_set_cell   = #(@extern) fn (x: c_int, y: c_int, ch: u32, fg: u32, bg: u32) -> c_int { };
+pub let tb_present    = #(@extern) fn () -> c_int { };

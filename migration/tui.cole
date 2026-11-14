@@ -23,10 +23,10 @@ pub let Window = struct {
     };
 
     let ModeStr = Mode::buildStringTable();
+    let WindowContext = *mut core::buffer::Manager;
+};
 
-    let WindowContext = struct {
-        manager: *mut core::buffer::Manager,
-    };
+pub let Pane = struct {
 };
 
 

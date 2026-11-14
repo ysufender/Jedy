@@ -1,0 +1,59 @@
+import std::collections::arraylist;
+import std::memory::allocator;
+
+import core::buffer;
+import core::input;
+
+let Allocator = std::memory::allocator::Allocator;
+
+let MarkList = std::collections::arraylist::ArrayList(Position);
+let PaneList = std::collections::arraylist::ArrayList(*mut Pane);
+
+pub let Position = struct {
+    line: u32,
+    col : u32,
+    off : u32,
+
+    pub let eql = fn (self: Position, other: Position) -> bool {
+        return self.line == other.line
+               and self.col == other.col;
+    };
+};
+
+pub let Pane = struct {
+    activeBuffer: []u8,
+    marks       : MarkList,
+    pos         : Position,
+    lastMark    : u32,
+
+    // virtual let draw = fn (*void) -> std::Option([]u8);
+    // virtual let setpos = fn (Position) -> std::Option([]u8);
+    // virtual let mark = fn () -> std::Option([]u8);
+    // virtual let goMark = fn (bool) -> std::Option([]u8);
+
+    pub let init = fn (buf: []u8) -> Pane {
+        return (buf, MarkList::empty, (1, 1, 0));
+    };
+
+    pub let getpos  = fn (self: *Pane) -> Position { return self.pos; };
+    pub let getname = fn (self: *Pane) -> []u8 { return self.activeBuffer; };
+};
+
+pub let Window = struct {
+    panes  : PaneList,
+    active : u32,
+    manager: *mut core::buffer::Manager,
+    input  : *mut core::input::Input,
+
+    // virtual let addPane = fn ([]u8 const) -> std::Option<std::string_view>;
+    // virtual let removePane = fn (unsigned int const) -> std::Option<[]u8>;
+    // virtual let draw = fn () -> std::Option<[]u8>;
+    // virtual let process = fn () -> std::Option<[]u8>;
+    // virtual let switchPane = fn (int const) -> std::Option<[]u8>;
+    // virtual let close = fn () -> void;
+    // virtual let shouldClose = fn () -> bool;
+
+    pub let init = fn (manager: *mut core::buffer::Manager, input: *mut core::input::Input) -> Window {
+        return (PaneList::empty, 0, manager, input);
+    };
+};
