@@ -11,10 +11,10 @@ pub let readFile = fn (gpa: Allocator, name: []u8) -> std::Option([]u8) {
         @Ok -> |file| {
             let stream = file.stream();
 
-            return switch stream.exhaust(gpa) {
-                @Ok -> |str| (@Some, str),
-                else -> (@None, ()),
-            };
+            let res = stream.exhaust(gpa);
+            return
+                if (res.tag == @Ok) (@Some, res.Ok)
+                else (@None, ());
         }
         @Err -> { }
     }

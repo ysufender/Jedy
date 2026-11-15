@@ -1,17 +1,20 @@
+import std::collections::arraylist;
 import std::memory::allocator;
+import std::memory;
 import std::string;
+import std::math;
 import std;
 
 import core::buffer;
 import core::window;
 import core::input;
 import core::text as Text;
-import core::vec;
 import core;
 
 import lib::termbox2 as TB;
 import lib::sys as Sys;
 
+let ArrayList = std::collections::arraylist::ArrayList;
 let Allocator = std::memory::allocator::Allocator;
 let Position = core::Position;
 let Status = core::Status;
@@ -20,6 +23,8 @@ let Manager = core::buffer::Manager;
 let InputType = core::input::InputType;
 let BasePane = core::window::Pane;
 let BaseWindow = core::window::Window;
+let PaneList = core::window::Window::PaneList;
+let MarkList = core::window::Pane::MarkList;
 
 let NoBuffer: []u8 = "Failed to get current buffer.";
 let NoCommandBuffer: []u8 = "Failed to get command buffer.";
@@ -56,24 +61,27 @@ let Edit = struct {
     count: u32,
 };
 
-let EditList = core::vec::Vec(Edit);
+let EditList = ArrayList(Edit);
 
 pub let Pane = struct {
     base: mut BasePane,
     gpa : Allocator,
 
     pub let create = fn (gpa: Allocator, buffer: []u8) -> std::Option(*mut Pane) {
-        let named = Text::dupe(gpa, buffer);
+        let named = gpa.dupe(u8)(buffer);
         switch named {
-            @None -> return (@None, ());
-            @Some -> { }
+            @Err -> return (@None, ());
+            @Ok -> { }
         }
 
-        switch gpa.alloc(Pane)(1) {
+        switch gpa.create(Pane)() {
             @Ok -> |mem| {
-                mem[0] = Pane(BasePane(undefined, named.Some, paneDraw, paneSetPos, paneMark, paneGoMark), gpa);
-                mem[0].base.ctx = unsafeCast(mem[0].&);
-                return (@Some, mem[0].&);
+                mem.* = Pane(
+                    BasePane(undefined, named.Ok, MarkList::empty, (1, 1, 0), 0, paneDraw, paneSetPos, paneMark, paneGoMark),
+                    gpa
+                );
+                mem.base.ctx = unsafeCast(mem.&);
+                return (@Some, mem.&);
             }
             else -> return (@None, ());
         }
@@ -99,26 +107,26 @@ let paneDraw = fn (ctx: *mut void, dctx: *mut void) -> Status {
 
     let off: mut u32 = 0;
     if topLine > 1 {
-        let nl = Text::nthOccurrence(text, '\n', topLine - 1);
-        if nl == Text::NPOS {
-            return (@Some, "Cursor line is out of range.");
+        switch std::memory::findNth(u8)(text, '\n', topLine - 1) {
+            @Some -> |nl| off = nl + 1;
+            else -> return (@Some, "Cursor line is out of range.");
         }
-        off = nl + 1;
     }
 
     let i: mut u32 = 0;
     while i < ymax {
-        let nl = Text::find(text, '\n', off);
-        let end: u32 = if (nl == Text::NPOS) text.len else nl;
+        let nl = std::memory::find(u8)(text[off..text.len], '\n');
+        let end: u32 = switch nl { @Some -> |s| s, else -> text.len };
         let lineNo = topLine + i;
 
         drawRow(context.screen, i, lineNo, hasMark(self, lineNo), text[off..end]);
 
-        if nl == Text::NPOS {
-            break;
+        switch nl {
+            @None -> { break; }
+            else -> { }
         }
 
-        off = nl + 1;
+        off = nl.Some+ 1;
         i = i + 1;
     }
 
@@ -135,17 +143,17 @@ let paneMark = fn (ctx: *mut void) -> Status {
     let self: *mut Pane = unsafeCast(ctx);
 
     let i: mut u32 = 0;
-    while i < self.base.marks.len {
-        if self.base.marks.&.get(i).line == self.base.pos.line {
-            self.base.marks.&.removeAt(i);
+    while i < self.base.marks.items.len {
+        if self.base.marks.items[i].line == self.base.pos.line {
+            _ = self.base.marks.&.remove(i);
             return (@None, ());
         }
         i = i + 1;
     }
 
-    switch self.base.marks.&.push(self.gpa, self.base.pos) {
-        @Some -> return (@Some, "Failed to mark line");
-        @None -> { }
+    switch self.base.marks.&.append(self.gpa, self.base.pos) {
+        @Err -> return (@Some, "Failed to mark line");
+        @Ok -> { }
     }
 
     return (@None, ());
@@ -153,7 +161,7 @@ let paneMark = fn (ctx: *mut void) -> Status {
 
 let paneGoMark = fn (ctx: *mut void, backwards: bool) -> Status {
     let self: *mut Pane = unsafeCast(ctx);
-    let count = self.base.marks.len;
+    let count = self.base.marks.items.len;
 
     if count == 0 {
         return (@Some, "No marks on current buffer.");
@@ -180,13 +188,13 @@ let paneGoMark = fn (ctx: *mut void, backwards: bool) -> Status {
         }
     }
 
-    return paneSetPos(ctx, self.base.marks.&.get(self.base.lastMark));
+    return paneSetPos(ctx, self.base.marks.items[self.base.lastMark]);
 };
 
 let hasMark = fn (self: *Pane, line: u32) -> bool {
     let i: mut u32 = 0;
-    while i < self.base.marks.len {
-        if self.base.marks.&.get(i).line == line {
+    while i < self.base.marks.items.len {
+        if self.base.marks.items[i].line == line {
             return true;
         }
         i = i + 1;
@@ -213,7 +221,7 @@ pub let Window = struct {
 
         let base = BaseWindow(
             undefined,
-            BaseWindow::PaneList::empty,
+            PaneList::empty,
             0,
             manager,
             input,
@@ -247,18 +255,18 @@ pub let Window = struct {
     };
 
     pub let removePane = fn (self: *mut Window, idx: u32) -> Status {
-        if idx >= self.base.panes.len {
+        if idx >= self.base.panes.items.len {
             return (@Some, "Pane out of range.");
         }
 
-        self.base.panes.&.removeAt(idx);
+        _ = self.base.panes.&.remove(idx);
         return (@None, ());
     };
 
     pub let addPane = fn (self: *mut Window, buffer: []u8) -> Status {
         let i: mut u32 = 0;
-        while i < self.base.panes.len {
-            let existing = self.base.panes.&.get(i);
+        while i < self.base.panes.items.len {
+            let existing = self.base.panes.items[i];
             if std::string::equals(existing.getname(), buffer) {
                 _ = self.switchPane(i);
                 return (@Some, "Buffer already exists");
@@ -273,21 +281,21 @@ pub let Window = struct {
         }
 
         let pane = created.Some;
-        switch self.base.panes.&.push(self.gpa, pane.base.&) {
-            @Some -> return (@Some, "Failed to add pane.");
-            @None -> { }
+        switch self.base.panes.&.append(self.gpa, pane.base.&) {
+            @Err -> return (@Some, "Failed to add pane.");
+            @Ok -> { }
         }
 
-        self.base.active = self.base.panes.len - 1;
+        self.base.active = self.base.panes.items.len - 1;
         return (@None, ());
     };
 
     pub let switchPane = fn (self: *mut Window, idx: u32) -> Status {
-        if self.base.panes.len == 0 {
+        if self.base.panes.items.len == 0 {
             return (@Some, "No panes to switch.");
         }
 
-        if idx >= self.base.panes.len {
+        if idx >= self.base.panes.items.len {
             return (@Some, "Pane out of range.");
         }
 
@@ -302,7 +310,7 @@ pub let Window = struct {
             @Some -> { }
         }
 
-        if self.base.panes.len == 0 {
+        if self.base.panes.items.len == 0 {
             return (@Some, "No panes.");
         }
 
@@ -330,7 +338,7 @@ pub let Window = struct {
         let paneLine: mut u32 = 0;
         let paneCol: mut u32 = 0;
 
-        if self.base.panes.len == 0 {
+        if self.base.panes.items.len == 0 {
             res = (@Some, "No panes to draw.");
         }
         else {
@@ -373,7 +381,7 @@ pub let Window = struct {
         x = putText(screen, x, dimy - 1, ":", TB::Style::Status);
         _ = putNumber(screen, x, dimy - 1, paneCol, TB::Style::Status);
 
-        if self.base.panes.len != 0 {
+        if self.base.panes.items.len != 0 {
             self.drawHighlight(dimy);
         }
 
@@ -398,10 +406,10 @@ pub let Window = struct {
 
         switch self.mode {
             @Selection -> {
-                let lo = Text::min(pos.off, self.selectionStart.off);
-                let hi = Text::max(pos.off, self.selectionStart.off);
+                let lo = std::math::min(typeOf(pos.off))(pos.off, self.selectionStart.off);
+                let hi = std::math::max(typeOf(pos.off))(pos.off, self.selectionStart.off);
 
-                let start = Text::positionAt(text, lo);
+                let start = positionAt(text, lo);
                 let line: mut u32 = start.line;
                 let col: mut u32 = start.col;
 
@@ -433,7 +441,7 @@ pub let Window = struct {
     };
 
     let activePane = fn (self: *mut Window) -> *mut BasePane {
-        return self.base.panes.&.get(self.base.active);
+        return self.base.panes.items[self.base.active];
     };
 
     let bufferOf = fn (self: *mut Window, pane: *mut BasePane) -> std::Option(*mut Buffer) {
@@ -566,12 +574,12 @@ pub let Window = struct {
             if pos.col <= 1 {
                 if pos.line > 1 and pos.off >= 1 {
                     let res = buffer.remove(pos.off - 1);
-                    if core::failed(res) {
-                        return res;
+                    if res.tag != @Some {
+                        return (@Some, "Failed to delete");
                     }
 
                     let end = pos.off - 1;
-                    let lineStart = Text::lineStartOf(buffer.view(), end);
+                    let lineStart = lineStartOf(buffer.view(), end);
                     return pane.setpos(Position(pos.line - 1, end - lineStart + 1, end));
                 }
 
@@ -637,8 +645,8 @@ pub let Window = struct {
             }
 
             let lineStart = pos.off - (pos.col - 1);
-            let firstNonSpace = Text::findNot(buffer.view(), ' ', lineStart);
-            let indent: u32 = if (firstNonSpace == Text::NPOS) 0 else firstNonSpace - lineStart;
+            let firstNonSpace = std::memory::findFirstNot(u8)(buffer.view()[lineStart..buffer.view().len], ' ');
+            let indent: u32 = switch firstNonSpace { @None -> 0, @Some -> |s| s - lineStart };
 
             let filled = self.insertRepeated(buffer, pos.off + 1, ' ', indent);
             if core::failed(filled) {
@@ -676,7 +684,7 @@ pub let Window = struct {
         if c == InputType::N { return self.activePane().goMark(true); }
 
         if c == InputType::s {
-            if self.base.active + 1 >= self.base.panes.len {
+            if self.base.active + 1 >= self.base.panes.items.len {
                 return self.switchPane(0);
             }
             return self.switchPane(self.base.active + 1);
@@ -684,7 +692,7 @@ pub let Window = struct {
 
         if c == InputType::S {
             if self.base.active == 0 {
-                return self.switchPane(self.base.panes.len - 1);
+                return self.switchPane(self.base.panes.items.len - 1);
             }
             return self.switchPane(self.base.active - 1);
         }
@@ -712,7 +720,7 @@ pub let Window = struct {
 
         let buffer = found.Some;
         let lineStart = pos.off - (pos.col - 1);
-        let indent = Text::indentAt(buffer.view(), pos.off);
+        let indent = indentAt(buffer.view(), pos.off);
 
         let res = self.insertAt(buffer, lineStart, '\n');
         if core::failed(res) {
@@ -744,11 +752,11 @@ pub let Window = struct {
 
         let buffer = found.Some;
         let view = buffer.view();
-        let end = Text::lineEnd(view, pos.off);
+        let end = lineEnd(view, pos.off);
         let hasNewline = end < view.len and view[end] == '\n';
         let insertPoint: u32 = if (hasNewline) end + 1 else end;
         let nextStart: u32 = if (hasNewline) insertPoint else insertPoint + 1;
-        let indent = Text::indentAt(view, pos.off);
+        let indent = indentAt(view, pos.off);
 
         let res = self.insertAt(buffer, insertPoint, '\n');
         if core::failed(res) {
@@ -779,7 +787,7 @@ pub let Window = struct {
         }
 
         let lineStart = pos.off - (pos.col - 1);
-        let end = Text::lineEnd(found.Some.view(), pos.off);
+        let end = lineEnd(found.Some.view(), pos.off);
 
         self.selectionStart = Position(pos.line, 1, lineStart);
         let moved = pane.setpos(Position(pos.line, end - lineStart + 1, end));
@@ -807,7 +815,7 @@ pub let Window = struct {
 
         let view = found.Some.view();
         let lineStart = pos.off - (pos.col - 1);
-        let end = Text::lineEnd(view, pos.off);
+        let end = lineEnd(view, pos.off);
 
         let from: mut u32 = lineStart;
         let to: mut u32 = end;
@@ -818,8 +826,8 @@ pub let Window = struct {
             from = lineStart - 1;
         }
 
-        self.selectionStart = Text::positionAt(view, from);
-        let moved = pane.setpos(Text::positionAt(view, to));
+        self.selectionStart = positionAt(view, from);
+        let moved = pane.setpos(positionAt(view, to));
         if core::failed(moved) {
             return moved;
         }
@@ -843,24 +851,24 @@ pub let Window = struct {
             return (@None, ());
         }
 
-        let nl = Text::find(view, '\n', pos.off);
-        if nl == Text::NPOS {
+        let nl = std::memory::find(u8)(view[pos.off..view.len], '\n');
+        if nl.tag == @None {
             return (@None, ());
         }
 
-        let res = buffer.remove(nl);
+        let res = buffer.remove(nl.Some);
         if core::failed(res) {
             return res;
         }
 
-        while nl < buffer.view().len and buffer.view()[nl] == ' ' {
-            let removed = buffer.remove(nl);
+        while nl.Some < buffer.view().len and buffer.view()[nl.Some] == ' ' {
+            let removed = buffer.remove(nl.Some);
             if core::failed(removed) {
                 return removed;
             }
         }
 
-        return self.insertAt(buffer, nl, ' ');
+        return self.insertAt(buffer, nl.Some, ' ');
     };
 
     let appendMode = fn (self: *mut Window) -> Status {
@@ -961,7 +969,7 @@ pub let Window = struct {
         }
 
         let view = found.Some.view();
-        let text = view[0..Text::contentEnd(view)];
+        let text = view[0..contentEnd(view)];
         let pos = pane.getpos().off;
         let match: mut u32 = Text::NPOS;
 
@@ -979,7 +987,7 @@ pub let Window = struct {
             return (@Some, "Not found");
         }
 
-        return pane.setpos(Text::positionAt(text, match));
+        return pane.setpos(positionAt(text, match));
     };
 
     let handleCommand = fn (self: *mut Window, c: InputType) -> Status {
@@ -1049,7 +1057,7 @@ pub let Window = struct {
             if ch == 'k' {
                 cmd = "";
 
-                if self.base.panes.len == 1 {
+                if self.base.panes.items.len == 1 {
                     self.close();
                     continue;
                 }
@@ -1334,7 +1342,7 @@ pub let Window = struct {
             off = off + 1;
         }
 
-        return pane.setpos(Text::positionAt(text, off));
+        return pane.setpos(positionAt(text, off));
     };
 
     let skipBackward = fn (self: *mut Window) -> Status {
@@ -1361,7 +1369,7 @@ pub let Window = struct {
             }
         }
 
-        return pane.setpos(Text::positionAt(text, off));
+        return pane.setpos(positionAt(text, off));
     };
 
     let skipToBeginning = fn (self: *mut Window) -> Status {
@@ -1378,7 +1386,7 @@ pub let Window = struct {
         }
 
         let text = content.Some;
-        return pane.setpos(Text::positionAt(text, text.len));
+        return pane.setpos(positionAt(text, text.len));
     };
 
     let moveLeft = fn (self: *mut Window) -> Status {
@@ -1490,7 +1498,7 @@ pub let Window = struct {
             cur = Text::nextLine(text, cur);
         }
 
-        return pane.setpos(Text::positionAt(text, if (cur == Text::NPOS) text.len else cur));
+        return pane.setpos(positionAt(text, if (cur == Text::NPOS) text.len else cur));
     };
 
     let skipBlockBackward = fn (self: *mut Window) -> Status {
@@ -1514,7 +1522,7 @@ pub let Window = struct {
             cur = Text::prevLine(text, cur);
         }
 
-        return pane.setpos(Text::positionAt(text, if (cur == Text::NPOS) 0 else cur));
+        return pane.setpos(positionAt(text, if (cur == Text::NPOS) 0 else cur));
     };
 
     let copySelection = fn (self: *mut Window, gostart: bool) -> Status {
@@ -1631,7 +1639,8 @@ pub let Window = struct {
         }
 
         if count > 0 {
-            return edits.push(self.gpa, Edit(start, count));
+            _ = edits.append(self.gpa, Edit(start, count));
+            return (@None, ());
         }
 
         return (@None, ());
@@ -1642,8 +1651,8 @@ pub let Window = struct {
         let removed: mut u32 = 0;
 
         let i: mut u32 = 0;
-        while i < edits.len {
-            let edit = edits.get(i);
+        while i < edits.items.len {
+            let edit = edits.items[i];
 
             if indent {
                 if edit.start <= off {
@@ -1698,10 +1707,10 @@ pub let Window = struct {
         let newStartOff = remapOffset(edits.&, self.selectionStart.off, indent);
         let newCursorOff = remapOffset(edits.&, pos.off, indent);
 
-        let idx: mut u32 = edits.len;
+        let idx: mut u32 = edits.items.len;
         while idx > 0 {
             idx = idx - 1;
-            let edit = edits.&.get(idx);
+            let edit = edits.items[idx];
 
             let n: mut u32 = 0;
             while n < edit.count {
@@ -1714,8 +1723,8 @@ pub let Window = struct {
         }
 
         let after = buffer.view();
-        self.selectionStart = Text::positionAt(after, newStartOff);
-        return pane.setpos(Text::positionAt(after, newCursorOff));
+        self.selectionStart = positionAt(after, newStartOff);
+        return pane.setpos(positionAt(after, newCursorOff));
     };
 };
 
@@ -1761,10 +1770,10 @@ let visibleRows = fn (dimy: u32) -> u32 {
 let computeTopLine = fn (text: []u8, line: u32, dimy: u32) -> u32 {
     let ymax = visibleRows(dimy);
     let half = ymax / 2;
-    let total = Text::count(text, '\n') + 1;
+    let total = std::memory::count(u8)(text, '\n') + 1;
     let maxTop: u32 = if (total > ymax) total - ymax + 1 else 1;
     let wanted: u32 = if (line > half) line - half else 1;
-    return Text::min(wanted, maxTop);
+    return std::math::min(u32)(wanted, maxTop);
 };
 
 let displayChar = fn (b: u8) -> u32 {
@@ -1828,4 +1837,61 @@ let drawRow = fn (screen: *mut TB::Screen, y: u32, lineNo: u32, marked: bool, li
     screen.put(x, y, 124, TB::Style::Normal);
     screen.put(x + 1, y, if (marked) 42 else 32, TB::Style::Normal);
     _ = putText(screen, x + 2, y, line, TB::Style::Normal);
+};
+
+pub let positionAt = fn (text: []u8, off: u32) -> core::Position {
+    let clamped = std::math::min(u32)(off, text.len);
+    let head = text[0..clamped];
+    let line = std::memory::count(u8)(head, '\n') + 1;
+    let nl = std::memory::findLast(u8)(head, '\n');
+    let lineStart: u32 = switch nl { @Some -> |s| s + 1, else -> 0 };
+    return core::Position(line, clamped - lineStart + 1, clamped);
+};
+
+pub let lineStartOf = fn (text: []u8, off: u32) -> u32 {
+    let head = std::math::min(u32)(off, text.len);
+    let nl = std::memory::findLast(u8)(text[0..head], '\n');
+    return switch nl { @Some -> |s| s + 1, else -> 0 };
+};
+
+pub let indentAt = fn (text: []u8, off: u32) -> u32 {
+    let start = lineStartOf(text, off);
+    let end = lineEnd(text, off);
+    if end < start {
+        return 0;
+    }
+
+    let line = text[start..end];
+    return switch std::memory::findFirstNot(u8)(line, ' ') {
+        @Some -> |s| std::math::min(u32)(line.len, s),
+        else -> line.len,
+    };
+};
+
+pub let lineEnd = fn (text: []u8, off: u32) -> u32 {
+    let i: mut u32 = off;
+    while i < text.len {
+        let c = text[i];
+        if c == '\n' or isTerminator(c) {
+            return i;
+        }
+        i = i + 1;
+    }
+
+    return text.len;
+};
+
+
+pub let isTerminator = fn (c: u8) -> bool {
+    return c == 0 or c == 3;
+};
+
+pub let contentEnd = fn (text: []u8) -> u32 {
+    for 0..text.len, |i| {
+        if isTerminator(text[i]) {
+            return i;
+        }
+    }
+
+    return text.len;
 };

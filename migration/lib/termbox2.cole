@@ -1,4 +1,7 @@
 code {
+#header_start
+#   include "termbox2.h"
+#header_end
 #source_start
 #   define TB_IMPL
 #   include "termbox2.h"
@@ -78,27 +81,21 @@ pub let Screen = struct {
 };
 
 pub let poll = fn () -> i32 {
-    let TB_EVENT_KEY = 1;
-
-    let TB_KEY_BACKSPACE = 0x08;
-    let TB_KEY_BACKSPACE2 = 0x7f;
-    let TB_KEY_DELETE = 0xffff - 13;
-
     let ev: tb_event = undefined;
     if tb_poll_event(ev.&) != 0 {
         return -1;
     }
-    else if ev.type != TB_EVENT_KEY {
+    else if ev.type != 1 {
         return -2;
     }
     else if ev.ch != 0 {
         return if (ev.ch < 128) cast(ev.ch) else -2;
     }
 
-    if ev.key == TB_KEY_BACKSPACE or ev.key == TB_KEY_BACKSPACE2 {
+    if ev.key == 0x08 or ev.key == 0x7f {
         return 8;
     }
-    else if ev.key == TB_KEY_DELETE {
+    else if ev.key == 0xffff - 13 {
         return 127;
     }
 
@@ -106,27 +103,22 @@ pub let poll = fn () -> i32 {
 };
 
 let jedy_cell = fn (x: i32, y: i32, ch: u32, style: i32) -> i32 {
-    let TB_DEFAULT = 0x0000;
-    let TB_REVERSE = 0x0400;
-    let TB_BLACK = 0x0001;
-    let TB_GREEN = 0x0003;
-
-    let fg: mut u32 = TB_DEFAULT;
-    let bg: mut u32 = TB_DEFAULT;
+    let fg: mut u32 = 0x0000;
+    let bg: mut u32 = 0x0000;
     if style == 1 {
-        fg = TB_DEFAULT | TB_REVERSE;
+        fg = 0x0000 | 0x0400;
     }
     else if style == 2 {
-        fg = TB_BLACK;
-        bg = TB_GREEN;
+        fg = 0x0001;
+        bg = 0x0003;
     }
     return tb_set_cell(x, y, ch, fg, bg);
 };
 
 let tb_event    = #(@extern, @opaque) struct {
-    key: i32,
-    ch: i32,
-    type: i32,
+    key: u32,
+    ch: u32,
+    type: u8,
 };
 
 let tb_init       = #(@extern) fn () -> mut c_int { };
@@ -135,5 +127,5 @@ let tb_height     = #(@extern) fn () -> mut c_int { };
 let tb_shutdown   = #(@extern) fn () -> mut c_int { };
 let tb_clear      = #(@extern) fn () -> mut c_int { };
 let tb_present    = #(@extern) fn () -> mut c_int { };
-let tb_poll_event = #(@extern) fn (event: mut *mut tb_event) -> c_int { };
-let tb_set_cell   = #(@extern) fn (x: mut c_int, y: mut c_int, ch: mut u32, fg: mut u32, bg: mut u32) -> mut c_int { };
+let tb_poll_event = #(@extern) fn (event: mut *mut tb_event) -> mut c_int { };
+let tb_set_cell   = #(@extern) fn (x: mut c_int, y: mut c_int, ch: mut u32, fg: mut c_ushort, bg: mut c_ushort) -> mut c_int { };

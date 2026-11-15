@@ -1,0 +1,267 @@
+import std::memory::allocator;
+import std::c::memory;
+import std::ascii as ASCII;
+import std;
+import std::math;
+
+import core;
+
+let Allocator = std::memory::allocator::Allocator;
+
+pub let NPOS = 4294967295;
+
+pub let min = fn (a: u32, b: u32) -> u32 {
+    return if (a < b) a else b;
+};
+
+pub let max = fn (a: u32, b: u32) -> u32 {
+    return if (a > b) a else b;
+};
+
+pub let dupe = fn (gpa: Allocator, source: []u8) -> std::Option([]u8) {
+    if source.len == 0 {
+        return (@Some, "");
+    }
+
+    switch gpa.alloc(u8)(source.len) {
+        @Ok -> |mem| {
+            std::c::memory::copy(unsafeCast(mem.ptr), unsafeCast(source.ptr), source.len);
+            return (@Some, mem[0..source.len]);
+        }
+        else -> return (@None, ());
+    }
+
+    return (@None, ());
+};
+
+pub let find = fn (text: []u8, target: u8, from: u32) -> u32 {
+    let i: mut u32 = from;
+    while i < text.len {
+        if text[i] == target {
+            return i;
+        }
+        i = i + 1;
+    }
+
+    return NPOS;
+};
+
+pub let findLast = fn (text: []u8, target: u8) -> u32 {
+    let i: mut u32 = text.len;
+    while i > 0 {
+        i = i - 1;
+        if text[i] == target {
+            return i;
+        }
+    }
+
+    return NPOS;
+};
+
+pub let findNot = fn (text: []u8, target: u8, from: u32) -> u32 {
+    let i: mut u32 = from;
+    while i < text.len {
+        if text[i] != target {
+            return i;
+        }
+        i = i + 1;
+    }
+
+    return NPOS;
+};
+
+pub let count = fn (text: []u8, target: u8) -> u32 {
+    let total: mut u32 = 0;
+    for 0..text.len, |i| {
+        if text[i] == target {
+            total = total + 1;
+        }
+    }
+
+    return total;
+};
+
+pub let nthOccurrence = fn (text: []u8, target: u8, n: u32) -> u32 {
+    let idx: mut u32 = 0;
+    let from: mut u32 = 0;
+    let i: mut u32 = 0;
+    while i < n {
+        idx = find(text, target, from);
+        if idx == NPOS {
+            return NPOS;
+        }
+        from = idx + 1;
+        i = i + 1;
+    }
+
+    return idx;
+};
+
+let matchesAt = fn (text: []u8, pattern: []u8, at: u32) -> bool {
+    for 0..pattern.len, |i| {
+        if text[at + i] != pattern[i] {
+            return false;
+        }
+    }
+
+    return true;
+};
+
+pub let findSub = fn (text: []u8, pattern: []u8, from: u32) -> u32 {
+    if pattern.len > text.len {
+        return NPOS;
+    }
+
+    let last = text.len - pattern.len;
+    let i: mut u32 = from;
+    while i <= last {
+        if matchesAt(text, pattern, i) {
+            return i;
+        }
+        i = i + 1;
+    }
+
+    return NPOS;
+};
+
+pub let rfindSub = fn (text: []u8, pattern: []u8, pos: u32) -> u32 {
+    if pattern.len > text.len {
+        return NPOS;
+    }
+
+    let i: mut u32 = min(pos, text.len - pattern.len);
+    while true {
+        if matchesAt(text, pattern, i) {
+            return i;
+        }
+        if i == 0 {
+            break;
+        }
+        i = i - 1;
+    }
+
+    return NPOS;
+};
+
+pub let trimLeft = fn (text: []u8) -> []u8 {
+    let i: mut u32 = 0;
+    while i < text.len and text[i] == ' ' {
+        i = i + 1;
+    }
+
+    return text[i..text.len];
+};
+
+pub let parseU32 = fn (text: []u8) -> std::Option(u32) {
+    if text.len == 0 {
+        return (@None, ());
+    }
+
+    let value: mut u32 = 0;
+    for 0..text.len, |i| {
+        let ch = text[i];
+        if !ASCII::isDigit(ch) {
+            return (@None, ());
+        }
+
+        let digit: u32 = cast(ch - '0');
+        if value > (4294967295 - digit) / 10 {
+            return (@None, ());
+        }
+
+        value = value * 10 + digit;
+    }
+
+    return (@Some, value);
+};
+
+pub let charClass = fn (c: u8) -> u32 {
+    if c == ' ' or (c >= 9 and c <= 13) {
+        return 0;
+    }
+
+    if ASCII::isAlpha(c) or ASCII::isDigit(c) or c == '_' {
+        return 1;
+    }
+
+    return 2;
+};
+
+pub let isTerminator = fn (c: u8) -> bool {
+    return c == 0 or c == 3;
+};
+
+pub let contentEnd = fn (text: []u8) -> u32 {
+    for 0..text.len, |i| {
+        if isTerminator(text[i]) {
+            return i;
+        }
+    }
+
+    return text.len;
+};
+
+pub let lineEnd = fn (text: []u8, off: u32) -> u32 {
+    let i: mut u32 = off;
+    while i < text.len {
+        let c = text[i];
+        if c == '\n' or isTerminator(c) {
+            return i;
+        }
+        i = i + 1;
+    }
+
+    return text.len;
+};
+
+pub let lineStartOf = fn (text: []u8, off: u32) -> u32 {
+    let head = min(off, text.len);
+    let nl = findLast(text[0..head], '\n');
+    return if (nl == NPOS) 0 else nl + 1;
+};
+
+pub let indentAt = fn (text: []u8, off: u32) -> u32 {
+    let start = lineStartOf(text, off);
+    let end = lineEnd(text, off);
+    if end < start {
+        return 0;
+    }
+
+    let line = text[start..end];
+    return min(findNot(line, ' ', 0), line.len);
+};
+
+pub let isBlank = fn (text: []u8, start: u32) -> bool {
+    let i: mut u32 = start;
+    while i < text.len and text[i] != '\n' {
+        if text[i] != ' ' {
+            return false;
+        }
+        i = i + 1;
+    }
+
+    return true;
+};
+
+pub let nextLine = fn (text: []u8, start: u32) -> u32 {
+    let nl = find(text, '\n', start);
+    return if (nl == NPOS) NPOS else nl + 1;
+};
+
+pub let prevLine = fn (text: []u8, start: u32) -> u32 {
+    if start == 0 {
+        return NPOS;
+    }
+
+    let nl = findLast(text[0..start - 1], '\n');
+    return if (nl == NPOS) 0 else nl + 1;
+};
+
+pub let positionAt = fn (text: []u8, off: u32) -> core::Position {
+    let clamped = std::math::min(typeOf(off))(off, text.len);
+    let head = text[0..clamped];
+    let line = count(head, '\n') + 1;
+    let nl = findLast(head, '\n');
+    let lineStart: u32 = if (nl == NPOS) 0 else nl + 1;
+    return core::Position(line, clamped - lineStart + 1, clamped);
+};

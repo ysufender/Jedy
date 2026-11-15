@@ -4,7 +4,6 @@ import std::c::memory;
 import std::hash;
 import std;
 
-import core::text;
 import lib::sys;
 
 let Allocator = std::memory::allocator::Allocator;
@@ -160,13 +159,13 @@ pub let Manager = struct {
             return (@Some, "A buffer with the same name already exists.");
         }
 
-        let duped = core::text::dupe(self.gpa, name);
+        let duped = self.gpa.dupe(u8)(name);
         switch duped {
-            @None -> return (@Some, "Failed to create buffer.");
-            @Some -> { }
+            @Err -> return (@Some, "Failed to create buffer.");
+            @Ok -> { }
         }
 
-        let key = duped.Some;
+        let key = duped.Ok;
 
         switch Buffer::create(self.gpa, size, readonly) {
             @Some -> |buf| {

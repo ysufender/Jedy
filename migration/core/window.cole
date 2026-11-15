@@ -1,15 +1,16 @@
+import std::collections::arraylist;
 import std;
 
 import core::buffer;
 import core::input;
-import core::vec;
 import core;
 
 let Position = core::Position;
 let Status = core::Status;
+let ArrayList = std::collections::arraylist::ArrayList;
 
 pub let Pane = struct {
-    pub let MarkList = core::vec::Vec(Position);
+    pub let MarkList = ArrayList(Position);
 
     ctx         : mut *mut void,
     activeBuffer: []u8,
@@ -32,7 +33,7 @@ pub let Pane = struct {
 };
 
 pub let Window = struct {
-    pub let PaneList = core::vec::Vec(*mut Pane);
+    pub let PaneList = ArrayList(*mut Pane);
 
     ctx    : mut *mut void,
     panes  : mut PaneList,
