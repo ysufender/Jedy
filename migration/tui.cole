@@ -3,7 +3,10 @@ import std::ascii;
 import std::math;
 
 import core::buffer;
+import core::window;
 import core;
+
+let BasePane = core::buffer::Pane;
 
 pub let Window = struct {
     let Mode = enum {
@@ -27,6 +30,13 @@ pub let Window = struct {
 };
 
 pub let Pane = struct {
+    base: BasePane
+
+    pub let init = fn (buffer: []u8) -> Pane {
+        return (BasePane::init(
+            buffer
+        ));
+    };
 };
 
 

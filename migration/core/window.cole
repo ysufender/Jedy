@@ -26,14 +26,25 @@ pub let Pane = struct {
     pos         : Position,
     lastMark    : u32,
 
-    // virtual let draw = fn (*void) -> std::Option([]u8);
-    // virtual let setpos = fn (Position) -> std::Option([]u8);
-    // virtual let mark = fn () -> std::Option([]u8);
-    // virtual let goMark = fn (bool) -> std::Option([]u8);
+    draw: *fn (*void, *void) -> std::Option([]u8),
+    setpos: *fn (*mut void, Position) -> std::Option([]u8),
+    mark: *fn (*mut void) -> std::Option([]u8),
+    goMark: *fn (*mut void, bool) -> std::Option([]u8),
 
-    pub let init = fn (buf: []u8) -> Pane {
-        return (buf, MarkList::empty, (1, 1, 0));
+    pub let init = fn (
+        buf: []u8,
+        draw: *fn (*void, *void) -> std::Option([]u8),
+        setpos: *fn (*mut void, Position) -> std::Option([]u8),
+        mark: *fn (*mut void) -> std::Option([]u8),
+        goMark: *fn (*mut void, bool) -> std::Option([]u8),
+    ) -> Pane {
+        return (buf, MarkList::empty, (1, 1, 0), draw setpos, mark, goMark);
     };
+
+    pub let draw = fn (self: *Pane, ctx: *void) -> std::Option([]u8) { return self._draw(self.ctx, ctx); };
+    pub let setpos = fn (self: *mut Pane, pos: Position) -> std::Option([]u8) { return self._setpos(self.ctx, pos); };
+    pub let mark = fn (self: *mut Pane) -> std::Option([]u8) { return self._mark(self.ctx); };
+    pub let goMark = fn (self: *mut Pane, backwards: bool) -> std::Option([]u8) { return self._goMark(self.ctx, backwards); };
 
     pub let getpos  = fn (self: *Pane) -> Position { return self.pos; };
     pub let getname = fn (self: *Pane) -> []u8 { return self.activeBuffer; };
@@ -45,15 +56,33 @@ pub let Window = struct {
     manager: *mut core::buffer::Manager,
     input  : *mut core::input::Input,
 
-    // virtual let addPane = fn ([]u8 const) -> std::Option<std::string_view>;
-    // virtual let removePane = fn (unsigned int const) -> std::Option<[]u8>;
-    // virtual let draw = fn () -> std::Option<[]u8>;
-    // virtual let process = fn () -> std::Option<[]u8>;
-    // virtual let switchPane = fn (int const) -> std::Option<[]u8>;
-    // virtual let close = fn () -> void;
-    // virtual let shouldClose = fn () -> bool;
+    _addPane: *fn (*mut void, []u8) -> std::Option([]u8),
+    _removePane: *fn (*mut void, u32) -> std::Option([]u8),
+    _draw: *fn (*void) -> std::Option([]u8),
+    _process: *fn (*mut void) -> std::Option([]u8),
+    _switchPane: *fn (*mut void, u32) -> std::Option([]u8),
+    _close: *fn (*mut void) -> void,
+    _shouldClose: *fn (*void) -> bool,
 
-    pub let init = fn (manager: *mut core::buffer::Manager, input: *mut core::input::Input) -> Window {
-        return (PaneList::empty, 0, manager, input);
+    pub let init = fn (
+        manager: *mut core::buffer::Manager,
+        input: *mut core::input::Input,
+        addPane: *fn (*mut void, []u8) -> std::Option([]u8),
+        removePane: *fn (*mut void, u32) -> std::Option([]u8),
+        draw: *fn (*void) -> std::Option([]u8),
+        process: *fn (*mut void) -> std::Option([]u8),
+        switchPane: *fn (*mut void, u32) -> std::Option([]u8),
+        close: *fn (*mut void) -> void,
+        shouldClose: *fn (*void) -> bool,
+    ) -> Window {
+        return (PaneList::empty, 0, manager, input, addPane, removePane, draw, process, switchPane, close, shouldClose);
     };
+
+    pub let addPane = fn (self: *mut Window, buf: []u8) -> std::Option([]u8) { return self._addPane(self.ctx, buf); };
+    pub let removePane = fn (self: *mut Window, idx: u32) -> std::Option([]u8) { self._removePane(self.ctx, idx); };
+    pub let draw = fn (self: *Window) -> std::Option([]u8) { self._draw(self.ctx); };
+    pub let process = fn (self: *mut Window) -> std::Option([]u8) { self._process(self.ctx); };
+    pub let switchPane = fn (self: *mut Window, idx: u32) -> std::Option([]u8) { self._switchPane(self.ctx, idx); };
+    pub let close = fn (self: *mut Window) -> void { self._close(self.ctx); };
+    pub let shouldClose = fn (self: *Window) -> bool { self._shouldClose(self.ctx); };
 };
