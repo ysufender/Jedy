@@ -1,0 +1,28 @@
+import std;
+
+import core::input;
+import lib::termbox2 as TB;
+
+let InputType = core::input::InputType;
+
+pub let Input = struct {
+    base: mut core::input::Input,
+
+    pub let init = fn () -> Input {
+        return (core::input::Input::init(undefined, pollImpl));
+    };
+
+    pub let bind = fn (self: *mut Input) -> void {
+        self.base.ctx = unsafeCast(self);
+    };
+};
+
+let pollImpl = fn (ctx: *mut void) -> std::Option(InputType) {
+    let status = TB::poll();
+    if status < 0 {
+        return (@None, ());
+    }
+
+    let value: u32 = cast(status);
+    return (@Some, core::input::fromCode(value));
+};

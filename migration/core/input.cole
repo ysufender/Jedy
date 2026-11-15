@@ -1,6 +1,4 @@
-import std::collections::queue;
-
-let InputQueue = std::collections::queue::Queue(InputType);
+import std;
 
 pub let InputType = enum {
     Null = '\0',
@@ -51,7 +49,7 @@ pub let InputType = enum {
     Minus,
     Dot,
     Slash,
-    _0, _1, _3, _2, _4, _5, _6, _7, _8, _9,
+    _0, _1, _2, _3, _4, _5, _6, _7, _8, _9,
     Colon,
     Semicolon,
     LArrow,
@@ -74,11 +72,27 @@ pub let InputType = enum {
     Delete,
 };
 
-pub let Input = struct {
-    pending: InputQueue,
-
-    pub let init = Input(InputQueue::empty);
-
-    // virtual let poll = fn () -> std::Option(InputType);
+pub let toCode = fn (t: InputType) -> u32 {
+    return cast(t);
 };
 
+pub let fromCode = fn (value: u32) -> InputType {
+    return cast(value);
+};
+
+pub let isControl = fn (value: u32) -> bool {
+    return value < 32 or value == 127;
+};
+
+pub let Input = struct {
+    ctx  : mut *mut void,
+    _poll: *fn (*mut void) -> std::Option(InputType),
+
+    pub let init = fn (ctx: *mut void, poll: *fn (*mut void) -> std::Option(InputType)) -> Input {
+        return (ctx, poll);
+    };
+
+    pub let poll = fn (self: *mut Input) -> std::Option(InputType) {
+        return self._poll(self.ctx);
+    };
+};

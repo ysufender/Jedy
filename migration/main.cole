@@ -1,15 +1,13 @@
 import std::memory::allocator::arena;
 import std::io::console as Console;
-import std::io::stream as Stream;
 import std::memory::allocator;
-import std::io::file as File;
 import std::c as C;
-import std::debug;
 
 import core::cli;
 import core::buffer;
-
-let print = std::debug::print;
+import tui::input as TuiInput;
+import tui;
+import lib::sys as Sys;
 
 let Args = core::cli::Args;
 let Arena = std::memory::allocator::arena::Arena;
@@ -33,33 +31,39 @@ let main = fn (_args: [][]u8) -> i32 {
         else -> return 1;
     }
     let gpa = arena.&.allocator();
-    
+
     switch args.&.get("h") {
         @Some -> |value| if value.Bool {
             args.&.help();
+            arena.&.deinit();
             return 0;
         }
         @None -> { }
     }
-    
+
     let res = switch args.&.get("gui") {
         @Some -> |value|
-            if (value.Bool) gui(args.&)
-            else tui(args.&, gpa),
-        @None -> tui(args.&, gpa),
+            if (value.Bool) guiMode(args.&)
+            else tuiMode(args.&, gpa),
+        @None -> tuiMode(args.&, gpa),
     };
 
     arena.&.deinit();
-    return 0;
+    return res;
 };
 
-let gui = fn (args: *Args) -> i32 {
+let report = fn (what: []u8, why: []u8) -> i32 {
+    Console::error(what);
+    Console::log(why);
+    return 1;
+};
+
+let guiMode = fn (args: *Args) -> i32 {
     Console::error("GUI Mode is not yet implemented.");
     return 1;
 };
 
-let tui = fn (args: *Args, gpa: Allocator) -> i32 {
-    let Buffer = core::buffer::Buffer;
+let tuiMode = fn (args: *Args, gpa: Allocator) -> i32 {
     let Manager = core::buffer::Manager;
 
     let manager: mut Manager = undefined;
@@ -76,81 +80,69 @@ let tui = fn (args: *Args, gpa: Allocator) -> i32 {
         else -> "",
     };
 
-    let text: mut []u8 = "";
-    {
-        switch File::Input::open(file, gpa, false) {
-            @Ok -> |f| {
-                let stream = f.stream();
-                _ = stream.seek(0, Stream::Base::End);
-                let size = stream.tell();
-                _ = stream.seek(0, Stream::Base::Start);
-
-                switch gpa.alloc(u8)(size) {
-                    @Ok -> |mem| {
-                        for 0..size, |i| {
-                            let res = stream.read();
-
-                            switch res {
-                                @Ok -> |ch| mem[i] = ch;
-                                @Err -> |err| {
-                                    return 1;
-                                }
-                                @EOS -> break;
-                            }
-                        }
-
-                        text = mem;
-                    }
-                    @Err -> |err| {
-                        return 1;
-                    }
-                }
-            }
-            else -> { }
-        }
+    let text: mut []u8 = "Empty file";
+    switch Sys::readFile(gpa, file) {
+        @Some -> |t| text = t;
+        @None -> { }
     }
 
     switch manager.&.buffer(file, text.len, false) {
-        @Some -> |s| {
-            print("Error: Failed to create buffer, %", ([]u8))(@(s));
-            return 1;
-        }
+        @Some -> |s| return report("Failed to create buffer.", s);
         else -> { }
     }
 
     switch manager.&.get(file).Some.assign(manager.gpa, text) {
-        @Some -> |s| {
-            print("Error: Failed to assign to buffer, %", ([]u8))(@(s));
-            return 1;
-        }
+        @Some -> |s| return report("Failed to assign to buffer.", s);
         else -> { }
     }
 
     switch manager.&.buffer("<command_buffer>", 256, false) {
-        @Some -> |s| {
-            print("Error: Failed to create command buffer, %", ([]u8))(@(s));
-            return 1;
-        }
+        @Some -> |s| return report("Failed to create command buffer.", s);
         else -> { }
     }
 
-    switch manager.&.buffer("<copy>", 256, false) {
-        @Some -> |s| {
-            print("Error: Failed to create copy buffer, %", ([]u8))(@(s));
-            return 1;
-        }
+    switch manager.&.buffer("<copy>", 256, true) {
+        @Some -> |s| return report("Failed to create copy buffer.", s);
         else -> { }
     }
 
     switch manager.&.buffer("<explorer>", 256, true) {
-        @Some -> |s| {
-            print("Error: Failed to create explorer buffer, %", ([]u8))(@(s));
-            return 1;
-        }
+        @Some -> |s| return report("Failed to create explorer buffer.", s);
         else -> { }
     }
 
-    print("%", (u32))(("\n\0\x03".len));
-    
+    let input: mut TuiInput::Input = TuiInput::Input::init();
+    input.&.bind();
+
+    let window: mut tui::Window = undefined;
+    switch tui::Window::init(gpa, manager.&, input.base.&) {
+        @Some -> |w| window = w;
+        @None -> {
+            Console::error("Error: Failed to initialize the terminal.");
+            return 1;
+        }
+    }
+    window.&.bind();
+
+    switch window.&.addPane(file) {
+        @Some -> |s| {
+            window.&.deinit();
+            return report("Failed to create window.", s);
+        }
+        @None -> { }
+    }
+
+    _ = window.&.draw();
+    while !window.&.shouldClose() {
+        let res = window.&.process();
+        switch res {
+            @Some -> { window.errBuf = res; }
+            @None -> { }
+        }
+
+        _ = window.&.draw();
+    }
+
+    window.&.deinit();
     return 0;
 };

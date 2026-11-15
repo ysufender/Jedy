@@ -1,0 +1,45 @@
+import std::memory::allocator;
+import std::io::file;
+import std;
+
+let Allocator = std::memory::allocator::Allocator;
+
+pub let readFile = fn (gpa: Allocator, name: []u8) -> std::Option([]u8) {
+    let ifstream = std::io::file::Input;
+
+    switch ifstream::open(name, false) {
+        @Ok -> |file| {
+            let stream = file.stream();
+
+            return switch stream.exhaust(gpa) {
+                @Ok -> |str| (@Some, str),
+                else -> (@None, ()),
+            };
+        }
+        @Err -> { }
+    }
+
+    return (@None, ());
+};
+
+pub let writeFile = fn (name: []u8, data: []u8) -> bool {
+    let ofstream = std::io::file::Output;
+
+    switch ofstream::open(name, false, false) {
+        @Some -> |file| {
+            let stream = file.stream();
+
+            return switch stream.writebuffer(data) {
+                @Ok -> true,
+                else -> false,
+            };
+        }
+        @None -> { }
+    }
+
+    return false;
+};
+
+pub let listDir = fn (gpa: Allocator, path: []u8) -> std::Option([]u8) {
+    return (@None, ());
+};

@@ -1,101 +1,1831 @@
-import std::memory;
-import std::ascii;
-import std::math;
+import std::memory::allocator;
+import std::string;
+import std;
 
 import core::buffer;
 import core::window;
+import core::input;
+import core::text as Text;
+import core::vec;
 import core;
 
-let BasePane = core::buffer::Pane;
+import lib::termbox2 as TB;
+import lib::sys as Sys;
+
+let Allocator = std::memory::allocator::Allocator;
+let Position = core::Position;
+let Status = core::Status;
+let Buffer = core::buffer::Buffer;
+let Manager = core::buffer::Manager;
+let InputType = core::input::InputType;
+let BasePane = core::window::Pane;
+let BaseWindow = core::window::Window;
+
+let NoBuffer: []u8 = "Failed to get current buffer.";
+let NoCommandBuffer: []u8 = "Failed to get command buffer.";
+let NoCopyBuffer: []u8 = "Failed to get copy buffer.";
+
+let TextX: u32 = 7;
+let ShiftWidth: u32 = 4;
+
+pub let Mode = enum {
+    Navigation,
+    Input,
+    Selection,
+    Command,
+    Search,
+};
+
+let modeName = fn (mode: Mode) -> []u8 {
+    return switch mode {
+        @Navigation -> "Navigation",
+        @Input -> "Input",
+        @Selection -> "Selection",
+        @Command -> "Command",
+        @Search -> "Search",
+    };
+};
+
+let DrawContext = struct {
+    manager: *mut Manager,
+    screen : *mut TB::Screen,
+};
+
+let Edit = struct {
+    start: u32,
+    count: u32,
+};
+
+let EditList = core::vec::Vec(Edit);
+
+pub let Pane = struct {
+    base: mut BasePane,
+    gpa : Allocator,
+
+    pub let create = fn (gpa: Allocator, buffer: []u8) -> std::Option(*mut Pane) {
+        let named = Text::dupe(gpa, buffer);
+        switch named {
+            @None -> return (@None, ());
+            @Some -> { }
+        }
+
+        switch gpa.alloc(Pane)(1) {
+            @Ok -> |mem| {
+                mem[0] = Pane(BasePane(undefined, named.Some, paneDraw, paneSetPos, paneMark, paneGoMark), gpa);
+                mem[0].base.ctx = unsafeCast(mem[0].&);
+                return (@Some, mem[0].&);
+            }
+            else -> return (@None, ());
+        }
+
+        return (@None, ());
+    };
+};
+
+let paneDraw = fn (ctx: *mut void, dctx: *mut void) -> Status {
+    let self: *mut Pane = unsafeCast(ctx);
+    let context: *mut DrawContext = unsafeCast(dctx);
+
+    let found = context.manager.get(self.base.activeBuffer);
+    switch found {
+        @None -> return (@Some, NoBuffer);
+        @Some -> { }
+    }
+
+    let text = found.Some.view();
+    let dimy = context.screen.dimy();
+    let topLine = computeTopLine(text, self.base.pos.line, dimy);
+    let ymax = visibleRows(dimy);
+
+    let off: mut u32 = 0;
+    if topLine > 1 {
+        let nl = Text::nthOccurrence(text, '\n', topLine - 1);
+        if nl == Text::NPOS {
+            return (@Some, "Cursor line is out of range.");
+        }
+        off = nl + 1;
+    }
+
+    let i: mut u32 = 0;
+    while i < ymax {
+        let nl = Text::find(text, '\n', off);
+        let end: u32 = if (nl == Text::NPOS) text.len else nl;
+        let lineNo = topLine + i;
+
+        drawRow(context.screen, i, lineNo, hasMark(self, lineNo), text[off..end]);
+
+        if nl == Text::NPOS {
+            break;
+        }
+
+        off = nl + 1;
+        i = i + 1;
+    }
+
+    return (@None, ());
+};
+
+let paneSetPos = fn (ctx: *mut void, p: Position) -> Status {
+    let self: *mut Pane = unsafeCast(ctx);
+    self.base.pos = p;
+    return (@None, ());
+};
+
+let paneMark = fn (ctx: *mut void) -> Status {
+    let self: *mut Pane = unsafeCast(ctx);
+
+    let i: mut u32 = 0;
+    while i < self.base.marks.len {
+        if self.base.marks.&.get(i).line == self.base.pos.line {
+            self.base.marks.&.removeAt(i);
+            return (@None, ());
+        }
+        i = i + 1;
+    }
+
+    switch self.base.marks.&.push(self.gpa, self.base.pos) {
+        @Some -> return (@Some, "Failed to mark line");
+        @None -> { }
+    }
+
+    return (@None, ());
+};
+
+let paneGoMark = fn (ctx: *mut void, backwards: bool) -> Status {
+    let self: *mut Pane = unsafeCast(ctx);
+    let count = self.base.marks.len;
+
+    if count == 0 {
+        return (@Some, "No marks on current buffer.");
+    }
+
+    if self.base.lastMark >= count {
+        self.base.lastMark = count - 1;
+    }
+
+    if backwards {
+        if self.base.lastMark == 0 {
+            self.base.lastMark = count - 1;
+        }
+        else {
+            self.base.lastMark = self.base.lastMark - 1;
+        }
+    }
+    else {
+        if self.base.lastMark + 1 >= count {
+            self.base.lastMark = 0;
+        }
+        else {
+            self.base.lastMark = self.base.lastMark + 1;
+        }
+    }
+
+    return paneSetPos(ctx, self.base.marks.&.get(self.base.lastMark));
+};
+
+let hasMark = fn (self: *Pane, line: u32) -> bool {
+    let i: mut u32 = 0;
+    while i < self.base.marks.len {
+        if self.base.marks.&.get(i).line == line {
+            return true;
+        }
+        i = i + 1;
+    }
+
+    return false;
+};
 
 pub let Window = struct {
-    let Mode = enum {
-        Navigation,
-        Input,
-        Selection,
-        Command,
-        Search,
+    base          : mut BaseWindow,
+    gpa           : Allocator,
+    closing       : mut bool,
+    mode          : mut Mode,
+    selectionStart: mut Position,
+    errBuf        : mut Status,
+    screen        : mut TB::Screen,
 
-        pub let buildStringTable = #(@comptime) fn () -> [typeInfo(Mode).Enum.fields.len][]u8 {
-            let strTable: [typeInfo(Mode).Enum.fields.len]mut []u8 = undefined;
-            for 0..typeInfo(Mode).Enum.fields.len, |i| {
-                strTable[i] = typeInfo(Mode).Enum.fields[i].name;
+    pub let init = fn (gpa: Allocator, manager: *mut Manager, input: *mut core::input::Input) -> std::Option(Window) {
+        let screen: mut TB::Screen = undefined;
+        switch TB::Screen::init() {
+            @Some -> |s| screen = s;
+            else -> return (@None, ());
+        }
+
+        let base = BaseWindow(
+            undefined,
+            BaseWindow::PaneList::empty,
+            0,
+            manager,
+            input,
+            windowAddPane,
+            windowRemovePane,
+            windowDraw,
+            windowProcess,
+            windowSwitchPane,
+            windowClose,
+            windowShouldClose,
+        );
+        let err: Status = (@None, ());
+
+        return (@Some, base, gpa, false, Mode::Navigation, Position(1, 1, 0), err, screen);
+    };
+
+    pub let bind = fn (self: *mut Window) -> void {
+        self.base.ctx = unsafeCast(self);
+    };
+
+    pub let deinit = fn (self: *mut Window) -> void {
+        self.screen.&.close();
+    };
+
+    pub let close = fn (self: *mut Window) -> void {
+        self.closing = true;
+    };
+
+    pub let shouldClose = fn (self: *Window) -> bool {
+        return self.closing;
+    };
+
+    pub let removePane = fn (self: *mut Window, idx: u32) -> Status {
+        if idx >= self.base.panes.len {
+            return (@Some, "Pane out of range.");
+        }
+
+        self.base.panes.&.removeAt(idx);
+        return (@None, ());
+    };
+
+    pub let addPane = fn (self: *mut Window, buffer: []u8) -> Status {
+        let i: mut u32 = 0;
+        while i < self.base.panes.len {
+            let existing = self.base.panes.&.get(i);
+            if std::string::equals(existing.getname(), buffer) {
+                _ = self.switchPane(i);
+                return (@Some, "Buffer already exists");
             }
-            return strTable;
+            i = i + 1;
+        }
+
+        let created = Pane::create(self.gpa, buffer);
+        switch created {
+            @None -> return (@Some, "Failed to add pane.");
+            @Some -> { }
+        }
+
+        let pane = created.Some;
+        switch self.base.panes.&.push(self.gpa, pane.base.&) {
+            @Some -> return (@Some, "Failed to add pane.");
+            @None -> { }
+        }
+
+        self.base.active = self.base.panes.len - 1;
+        return (@None, ());
+    };
+
+    pub let switchPane = fn (self: *mut Window, idx: u32) -> Status {
+        if self.base.panes.len == 0 {
+            return (@Some, "No panes to switch.");
+        }
+
+        if idx >= self.base.panes.len {
+            return (@Some, "Pane out of range.");
+        }
+
+        self.base.active = idx;
+        return (@None, ());
+    };
+
+    pub let process = fn (self: *mut Window) -> Status {
+        let polled = self.base.input.poll();
+        switch polled {
+            @None -> return (@None, ());
+            @Some -> { }
+        }
+
+        if self.base.panes.len == 0 {
+            return (@Some, "No panes.");
+        }
+
+        let c = polled.Some;
+        switch self.mode {
+            @Navigation -> return self.handleNavigation(c);
+            @Input -> return self.handleInput(c);
+            @Selection -> return self.handleSelection(c);
+            @Command -> return self.handleCommand(c);
+            @Search -> return self.handleSearch(c);
+        }
+
+        return (@None, ());
+    };
+
+    pub let draw = fn (self: *mut Window) -> Status {
+        let screen = self.screen.&;
+        screen.clear();
+
+        let dimx = screen.dimx();
+        let dimy = screen.dimy();
+
+        let res: mut Status = (@None, ());
+        let paneName: mut []u8 = "<none>";
+        let paneLine: mut u32 = 0;
+        let paneCol: mut u32 = 0;
+
+        if self.base.panes.len == 0 {
+            res = (@Some, "No panes to draw.");
+        }
+        else {
+            let current = self.activePane();
+            let context = DrawContext(self.base.manager, screen);
+            res = current.draw(unsafeCast(context.&));
+            paneName = current.getname();
+            paneLine = current.getpos().line;
+            paneCol = current.getpos().col;
+        }
+
+        if dimy < 2 {
+            screen.present();
+            return (@None, ());
+        }
+
+        let message: mut []u8 = "Ok";
+        switch res {
+            @Some -> |m| message = m;
+            @None -> {
+                switch self.errBuf {
+                    @Some -> |e| message = e;
+                    @None -> { }
+                }
+            }
+        }
+
+        let cmd = self.cmdBuffer();
+        switch cmd {
+            @Some -> |b| { _ = putText(screen, 0, dimy - 2, b.view(), TB::Style::Normal); }
+            @None -> { }
+        }
+
+        let messageX: u32 = if (message.len < dimx) dimx - message.len else 0;
+        _ = putText(screen, messageX, dimy - 2, message, TB::Style::Normal);
+
+        let x: mut u32 = putText(screen, 0, dimy - 1, paneName, TB::Style::Status);
+        x = putText(screen, x, dimy - 1, ":", TB::Style::Status);
+        x = putNumber(screen, x, dimy - 1, paneLine, TB::Style::Status);
+        x = putText(screen, x, dimy - 1, ":", TB::Style::Status);
+        _ = putNumber(screen, x, dimy - 1, paneCol, TB::Style::Status);
+
+        if self.base.panes.len != 0 {
+            self.drawHighlight(dimy);
+        }
+
+        screen.present();
+        return (@None, ());
+    };
+
+    let drawHighlight = fn (self: *mut Window, dimy: u32) -> void {
+        let screen = self.screen.&;
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.base.manager.get(pane.getname());
+        switch found {
+            @None -> return;
+            @Some -> { }
+        }
+
+        let text = found.Some.view();
+        let topLine = computeTopLine(text, pos.line, dimy);
+        let ymax = visibleRows(dimy);
+
+        switch self.mode {
+            @Selection -> {
+                let lo = Text::min(pos.off, self.selectionStart.off);
+                let hi = Text::max(pos.off, self.selectionStart.off);
+
+                let start = Text::positionAt(text, lo);
+                let line: mut u32 = start.line;
+                let col: mut u32 = start.col;
+
+                let off: mut u32 = lo;
+                while off < hi and off < text.len {
+                    let ch = text[off];
+                    off = off + 1;
+
+                    if ch == '\n' {
+                        line = line + 1;
+                        col = 1;
+                        continue;
+                    }
+
+                    if line >= topLine and line - topLine < ymax {
+                        screen.put(col + 6, line - topLine, displayChar(ch), TB::Style::Reverse);
+                    }
+
+                    col = col + 1;
+                }
+            }
+            else -> {
+                if pos.line >= topLine and pos.line - topLine < ymax {
+                    let under: u32 = if (pos.off < text.len and text[pos.off] != '\n') displayChar(text[pos.off]) else 32;
+                    screen.put(pos.col + 6, pos.line - topLine, under, TB::Style::Reverse);
+                }
+            }
+        }
+    };
+
+    let activePane = fn (self: *mut Window) -> *mut BasePane {
+        return self.base.panes.&.get(self.base.active);
+    };
+
+    let bufferOf = fn (self: *mut Window, pane: *mut BasePane) -> std::Option(*mut Buffer) {
+        return switch self.base.manager.get(pane.getname()) {
+            @Some -> |s| (@Some, s),
+            else -> (@None, ()),
         };
     };
 
-    let ModeStr = Mode::buildStringTable();
-    let WindowContext = *mut core::buffer::Manager;
-};
+    let cmdBuffer = fn (self: *mut Window) -> std::Option(*mut Buffer) {
+        return switch self.base.manager.get("<command_buffer>") {
+            @Some -> |s| (@Some, s),
+            else -> (@None, ()),
+        };
+    };
 
-pub let Pane = struct {
-    base: BasePane
+    let assignCmd = fn (self: *mut Window, text: []u8) -> Status {
+        let found = self.cmdBuffer();
+        switch found {
+            @None -> return (@Some, NoCommandBuffer);
+            @Some -> { }
+        }
 
-    pub let init = fn (buffer: []u8) -> Pane {
-        return (BasePane::init(
-            buffer
-        ));
+        return found.Some.assign(self.gpa, text);
+    };
+
+    let setMode = fn (self: *mut Window, mode: Mode) -> Status {
+        self.mode = mode;
+        return self.assignCmd(modeName(mode));
+    };
+
+    let insertAt = fn (self: *mut Window, buffer: *mut Buffer, off: u32, ch: u8) -> Status {
+        return buffer.append(self.gpa, off, ch);
+    };
+
+    let insertRepeated = fn (self: *mut Window, buffer: *mut Buffer, off: u32, ch: u8, times: u32) -> Status {
+        let i: mut u32 = 0;
+        while i < times {
+            let res = self.insertAt(buffer, off + i, ch);
+            if core::failed(res) {
+                return res;
+            }
+            i = i + 1;
+        }
+
+        return (@None, ());
+    };
+
+    let canMoveOnto = fn (ch: u8) -> bool {
+        return ch != '\n' and ch != 0 and ch != 3;
+    };
+
+    let handleSelection = fn (self: *mut Window, c: InputType) -> Status {
+        if c == InputType::Escape {
+            return self.setMode(Mode::Navigation);
+        }
+
+        if c == InputType::y {
+            _ = self.setMode(Mode::Navigation);
+            return self.copySelection(true);
+        }
+
+        if c == InputType::RArrow {
+            return self.shiftSelection(true);
+        }
+
+        if c == InputType::LArrow {
+            return self.shiftSelection(false);
+        }
+
+        if c == InputType::P {
+            _ = self.setMode(Mode::Navigation);
+
+            let res = self.deleteSelection(false);
+            if core::failed(res) {
+                return res;
+            }
+
+            return self.pasteCopyBuffer();
+        }
+
+        if c == InputType::D {
+            _ = self.setMode(Mode::Navigation);
+            return self.deleteSelection(false);
+        }
+
+        if c == InputType::d {
+            _ = self.setMode(Mode::Navigation);
+            return self.deleteSelection(true);
+        }
+
+        return self.handleMotion(c);
+    };
+
+    let handleMotion = fn (self: *mut Window, c: InputType) -> Status {
+        if c == InputType::_0 { return self.goLineStart(); }
+        if c == InputType::Dollar { return self.goLineEnd(); }
+        if c == InputType::w { return self.skipForward(); }
+        if c == InputType::b { return self.skipBackward(); }
+        if c == InputType::LBracket { return self.skipToBeginning(); }
+        if c == InputType::RBracket { return self.skipToEnd(); }
+        if c == InputType::LBrace { return self.skipBlockBackward(); }
+        if c == InputType::RBrace { return self.skipBlockForward(); }
+        if c == InputType::h { return self.moveLeft(); }
+        if c == InputType::l { return self.moveRight(); }
+        if c == InputType::k { return self.moveUp(); }
+        if c == InputType::j { return self.moveDown(); }
+
+        return (@None, ());
+    };
+
+    let handleInput = fn (self: *mut Window, c: InputType) -> Status {
+        let keycode = core::input::toCode(c);
+
+        if c == InputType::Escape {
+            return self.setMode(Mode::Navigation);
+        }
+
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let buffer = found.Some;
+        let pos = pane.getpos();
+
+        if c == InputType::Backspace {
+            if pos.col <= 1 {
+                if pos.line > 1 and pos.off >= 1 {
+                    let res = buffer.remove(pos.off - 1);
+                    if core::failed(res) {
+                        return res;
+                    }
+
+                    let end = pos.off - 1;
+                    let lineStart = Text::lineStartOf(buffer.view(), end);
+                    return pane.setpos(Position(pos.line - 1, end - lineStart + 1, end));
+                }
+
+                return (@None, ());
+            }
+
+            let res = buffer.remove(pos.off - 1);
+            if core::failed(res) {
+                return res;
+            }
+
+            return pane.setpos(Position(pos.line, pos.col - 1, pos.off - 1));
+        }
+
+        if c == InputType::Delete {
+            let cursor = buffer.get(pos.off);
+            switch cursor {
+                @None -> return (@None, ());
+                @Some -> |ch| {
+                    if ch == 0 or ch == 3 {
+                        return (@None, ());
+                    }
+                }
+            }
+
+            return buffer.remove(pos.off);
+        }
+
+        if c == InputType::HTab {
+            let i: mut u32 = 0;
+            while i < ShiftWidth {
+                let cur = pane.getpos();
+
+                let res = self.insertAt(buffer, cur.off, ' ');
+                if core::failed(res) {
+                    return res;
+                }
+
+                let moved = pane.setpos(Position(cur.line, cur.col + 1, cur.off + 1));
+                if core::failed(moved) {
+                    return moved;
+                }
+
+                i = i + 1;
+            }
+
+            return (@None, ());
+        }
+
+        if !core::input::isControl(keycode) {
+            let res = self.insertAt(buffer, pos.off, unsafeCast(keycode));
+            if core::failed(res) {
+                return res;
+            }
+
+            return pane.setpos(Position(pos.line, pos.col + 1, pos.off + 1));
+        }
+
+        if c == InputType::CR or c == InputType::LF {
+            let res = self.insertAt(buffer, pos.off, '\n');
+            if core::failed(res) {
+                return res;
+            }
+
+            let lineStart = pos.off - (pos.col - 1);
+            let firstNonSpace = Text::findNot(buffer.view(), ' ', lineStart);
+            let indent: u32 = if (firstNonSpace == Text::NPOS) 0 else firstNonSpace - lineStart;
+
+            let filled = self.insertRepeated(buffer, pos.off + 1, ' ', indent);
+            if core::failed(filled) {
+                return filled;
+            }
+
+            return pane.setpos(Position(pos.line + 1, indent + 1, pos.off + 1 + indent));
+        }
+
+        return (@None, ());
+    };
+
+    let handleNavigation = fn (self: *mut Window, c: InputType) -> Status {
+        if c == InputType::i {
+            return self.setMode(Mode::Input);
+        }
+
+        if c == InputType::v {
+            self.selectionStart = self.activePane().getpos();
+            return self.setMode(Mode::Selection);
+        }
+
+        if c == InputType::Colon {
+            self.mode = Mode::Command;
+            return self.assignCmd(":");
+        }
+
+        if c == InputType::Slash {
+            self.mode = Mode::Search;
+            return self.assignCmd("/");
+        }
+
+        if c == InputType::m { return self.activePane().mark(); }
+        if c == InputType::n { return self.activePane().goMark(false); }
+        if c == InputType::N { return self.activePane().goMark(true); }
+
+        if c == InputType::s {
+            if self.base.active + 1 >= self.base.panes.len {
+                return self.switchPane(0);
+            }
+            return self.switchPane(self.base.active + 1);
+        }
+
+        if c == InputType::S {
+            if self.base.active == 0 {
+                return self.switchPane(self.base.panes.len - 1);
+            }
+            return self.switchPane(self.base.active - 1);
+        }
+
+        if c == InputType::O { return self.openLineAbove(); }
+        if c == InputType::o { return self.openLineBelow(); }
+        if c == InputType::Y { return self.yankLine(); }
+        if c == InputType::D { return self.deleteLine(); }
+        if c == InputType::J { return self.joinLines(); }
+        if c == InputType::p { return self.pasteCopyBuffer(); }
+        if c == InputType::a { return self.appendMode(); }
+
+        return self.handleMotion(c);
+    };
+
+    let openLineAbove = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let buffer = found.Some;
+        let lineStart = pos.off - (pos.col - 1);
+        let indent = Text::indentAt(buffer.view(), pos.off);
+
+        let res = self.insertAt(buffer, lineStart, '\n');
+        if core::failed(res) {
+            return res;
+        }
+
+        let filled = self.insertRepeated(buffer, lineStart, ' ', indent);
+        if core::failed(filled) {
+            return filled;
+        }
+
+        let moved = pane.setpos(Position(pos.line, indent + 1, lineStart + indent));
+        if core::failed(moved) {
+            return moved;
+        }
+
+        return self.setMode(Mode::Input);
+    };
+
+    let openLineBelow = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let buffer = found.Some;
+        let view = buffer.view();
+        let end = Text::lineEnd(view, pos.off);
+        let hasNewline = end < view.len and view[end] == '\n';
+        let insertPoint: u32 = if (hasNewline) end + 1 else end;
+        let nextStart: u32 = if (hasNewline) insertPoint else insertPoint + 1;
+        let indent = Text::indentAt(view, pos.off);
+
+        let res = self.insertAt(buffer, insertPoint, '\n');
+        if core::failed(res) {
+            return res;
+        }
+
+        let filled = self.insertRepeated(buffer, nextStart, ' ', indent);
+        if core::failed(filled) {
+            return filled;
+        }
+
+        let moved = pane.setpos(Position(pos.line + 1, indent + 1, nextStart + indent));
+        if core::failed(moved) {
+            return moved;
+        }
+
+        return self.setMode(Mode::Input);
+    };
+
+    let yankLine = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let lineStart = pos.off - (pos.col - 1);
+        let end = Text::lineEnd(found.Some.view(), pos.off);
+
+        self.selectionStart = Position(pos.line, 1, lineStart);
+        let moved = pane.setpos(Position(pos.line, end - lineStart + 1, end));
+        if core::failed(moved) {
+            return moved;
+        }
+
+        let res = self.copySelection(false);
+        if core::failed(res) {
+            return res;
+        }
+
+        return pane.setpos(pos);
+    };
+
+    let deleteLine = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let view = found.Some.view();
+        let lineStart = pos.off - (pos.col - 1);
+        let end = Text::lineEnd(view, pos.off);
+
+        let from: mut u32 = lineStart;
+        let to: mut u32 = end;
+        if end < view.len and view[end] == '\n' {
+            to = end + 1;
+        }
+        else if lineStart >= 1 and view[lineStart - 1] == '\n' {
+            from = lineStart - 1;
+        }
+
+        self.selectionStart = Text::positionAt(view, from);
+        let moved = pane.setpos(Text::positionAt(view, to));
+        if core::failed(moved) {
+            return moved;
+        }
+
+        return self.deleteSelection(true);
+    };
+
+    let joinLines = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let buffer = found.Some;
+        let view = buffer.view();
+        if pos.off > view.len {
+            return (@None, ());
+        }
+
+        let nl = Text::find(view, '\n', pos.off);
+        if nl == Text::NPOS {
+            return (@None, ());
+        }
+
+        let res = buffer.remove(nl);
+        if core::failed(res) {
+            return res;
+        }
+
+        while nl < buffer.view().len and buffer.view()[nl] == ' ' {
+            let removed = buffer.remove(nl);
+            if core::failed(removed) {
+                return removed;
+            }
+        }
+
+        return self.insertAt(buffer, nl, ' ');
+    };
+
+    let appendMode = fn (self: *mut Window) -> Status {
+        _ = self.setMode(Mode::Input);
+
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, "Failed to get buffer");
+            @Some -> { }
+        }
+
+        let next = found.Some.get(pos.off);
+        switch next {
+            @Some -> |ch| {
+                if canMoveOnto(ch) {
+                    return pane.setpos(Position(pos.line, pos.col + 1, pos.off + 1));
+                }
+            }
+            @None -> { }
+        }
+
+        return (@None, ());
+    };
+
+    let handleSearch = fn (self: *mut Window, c: InputType) -> Status {
+        let keycode = core::input::toCode(c);
+
+        if c == InputType::Escape {
+            return self.setMode(Mode::Navigation);
+        }
+
+        let found = self.cmdBuffer();
+        switch found {
+            @None -> return (@Some, NoCommandBuffer);
+            @Some -> { }
+        }
+
+        let cmdbuf = found.Some;
+
+        if c == InputType::Backspace {
+            if cmdbuf.view().len > 1 {
+                return cmdbuf.remove(cmdbuf.view().len - 1);
+            }
+            return (@None, ());
+        }
+
+        if c == InputType::CR or c == InputType::LF {
+            return self.setMode(Mode::Navigation);
+        }
+
+        if c == InputType::HTab {
+            return self.searchFor(true);
+        }
+
+        if core::input::isControl(keycode) {
+            return (@None, ());
+        }
+
+        let res = cmdbuf.append(self.gpa, cmdbuf.view().len, unsafeCast(keycode));
+        if core::failed(res) {
+            return res;
+        }
+
+        return self.searchFor(false);
+    };
+
+    let searchFor = fn (self: *mut Window, next: bool) -> Status {
+        let cmd = self.cmdBuffer();
+        switch cmd {
+            @None -> return (@Some, NoCommandBuffer);
+            @Some -> { }
+        }
+
+        let cmdView = cmd.Some.view();
+        if cmdView.len <= 1 {
+            return (@None, ());
+        }
+
+        let query = cmdView[1..cmdView.len];
+        let direction = query[0];
+        if direction != 'f' and direction != 'b' {
+            return (@Some, "Search starts with f or b.");
+        }
+
+        let pattern = query[1..query.len];
+        if pattern.len == 0 {
+            return (@None, ());
+        }
+
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let view = found.Some.view();
+        let text = view[0..Text::contentEnd(view)];
+        let pos = pane.getpos().off;
+        let match: mut u32 = Text::NPOS;
+
+        if direction == 'f' {
+            match = Text::findSub(text, pattern, if (next) pos + 1 else pos);
+        }
+        else if !next {
+            match = Text::rfindSub(text, pattern, pos);
+        }
+        else if pos > 0 {
+            match = Text::rfindSub(text, pattern, pos - 1);
+        }
+
+        if match == Text::NPOS {
+            return (@Some, "Not found");
+        }
+
+        return pane.setpos(Text::positionAt(text, match));
+    };
+
+    let handleCommand = fn (self: *mut Window, c: InputType) -> Status {
+        let keycode = core::input::toCode(c);
+
+        if c == InputType::Escape {
+            return self.setMode(Mode::Navigation);
+        }
+
+        let found = self.cmdBuffer();
+        switch found {
+            @None -> return (@Some, NoCommandBuffer);
+            @Some -> { }
+        }
+
+        let cmdbuf = found.Some;
+
+        if c == InputType::Backspace {
+            if cmdbuf.view().len > 1 {
+                return cmdbuf.remove(cmdbuf.view().len - 1);
+            }
+            return (@None, ());
+        }
+
+        if c == InputType::CR or c == InputType::LF {
+            let view = cmdbuf.view();
+            return self.runCommands(view[1..view.len]);
+        }
+
+        if !core::input::isControl(keycode) {
+            return cmdbuf.append(self.gpa, cmdbuf.view().len, unsafeCast(keycode));
+        }
+
+        if c == InputType::HTab {
+            return cmdbuf.append(self.gpa, cmdbuf.view().len, ' ');
+        }
+
+        return (@None, ());
+    };
+
+    let runCommands = fn (self: *mut Window, input: []u8) -> Status {
+        let cmd: mut []u8 = input;
+        let result: mut Status = (@None, ());
+        self.errBuf = (@Some, "Ok");
+
+        while cmd.len > 0 {
+            let ch = cmd[0];
+
+            if ch == 'w' {
+                let res = self.base.manager.flush(self.activePane().getname());
+                if core::failed(res) {
+                    self.errBuf = res;
+                    cmd = "";
+                    continue;
+                }
+
+                cmd = cmd[1..cmd.len];
+                continue;
+            }
+
+            if ch == 'q' {
+                self.close();
+                cmd = cmd[1..cmd.len];
+                continue;
+            }
+
+            if ch == 'k' {
+                cmd = "";
+
+                if self.base.panes.len == 1 {
+                    self.close();
+                    continue;
+                }
+
+                let name = self.activePane().getname();
+
+                let removed = self.base.manager.remove(name);
+                if core::failed(removed) {
+                    self.errBuf = removed;
+                    continue;
+                }
+
+                let dropped = self.removePane(self.base.active);
+                if core::failed(dropped) {
+                    self.errBuf = dropped;
+                    continue;
+                }
+
+                if self.base.active > 0 {
+                    self.base.active = self.base.active - 1;
+                }
+                continue;
+            }
+
+            if ch == 'p' {
+                cmd = Text::trimLeft(cmd[1..cmd.len]);
+                if cmd.len == 0 {
+                    self.errBuf = (@Some, "Expected pane number");
+                    continue;
+                }
+
+                let arg = cmd;
+                cmd = "";
+
+                switch Text::parseU32(arg) {
+                    @None -> { self.errBuf = (@Some, "Invalid format."); }
+                    @Some -> |num| {
+                        let res = self.switchPane(num);
+                        if core::failed(res) {
+                            self.errBuf = res;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if ch == 'l' {
+                cmd = Text::trimLeft(cmd[1..cmd.len]);
+                if cmd.len == 0 {
+                    self.errBuf = (@Some, "Expected line number");
+                    continue;
+                }
+
+                let arg = cmd;
+                cmd = "";
+
+                switch Text::parseU32(arg) {
+                    @None -> { self.errBuf = (@Some, "Invalid format."); }
+                    @Some -> |num| {
+                        let res = self.gotoLine(num);
+                        if core::failed(res) {
+                            self.errBuf = res;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if ch == 'E' {
+                let path = Text::trimLeft(cmd[1..cmd.len]);
+                cmd = "";
+
+                let res = self.openExplorer(path);
+                if core::failed(res) {
+                    self.errBuf = res;
+                }
+                continue;
+            }
+
+            if ch == 'e' {
+                let name = Text::trimLeft(cmd[1..cmd.len]);
+                cmd = "";
+
+                let res = self.editFile(name);
+                if core::failed(res) {
+                    self.errBuf = res;
+                }
+                continue;
+            }
+
+            result = (@Some, "Unknown command");
+            cmd = "";
+        }
+
+        _ = self.setMode(Mode::Navigation);
+        return result;
+    };
+
+    let gotoLine = fn (self: *mut Window, num: u32) -> Status {
+        if num == 0 {
+            return (@Some, "No such line");
+        }
+
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let off: mut u32 = 0;
+        if num > 1 {
+            let nl = Text::nthOccurrence(found.Some.view(), '\n', num - 1);
+            if nl == Text::NPOS {
+                return (@Some, "No such line");
+            }
+            off = nl + 1;
+        }
+
+        return pane.setpos(Position(num, 1, off));
+    };
+
+    let openExplorer = fn (self: *mut Window, path: []u8) -> Status {
+        let listing = Sys::listDir(self.gpa, path);
+        switch listing {
+            @None -> return (@Some, "Invalid directory path.");
+            @Some -> { }
+        }
+
+        let existing = self.base.manager.get("<explorer>");
+        switch existing {
+            @None -> {
+                let created = self.base.manager.buffer("<explorer>", listing.Some.len, true);
+                if core::failed(created) {
+                    return created;
+                }
+            }
+            @Some -> { }
+        }
+
+        let found = self.base.manager.get("<explorer>");
+        switch found {
+            @None -> return (@Some, "Failed to get explorer buffer.");
+            @Some -> { }
+        }
+
+        let assigned = found.Some.assign(self.gpa, listing.Some);
+        if core::failed(assigned) {
+            return assigned;
+        }
+
+        return self.addPane("<explorer>");
+    };
+
+    let editFile = fn (self: *mut Window, name: []u8) -> Status {
+        if name.len == 0 {
+            return self.reopenFile(self.activePane().getname());
+        }
+
+        let existing = self.base.manager.get(name);
+        switch existing {
+            @None -> {
+                let opened = self.openFile(name);
+                if core::failed(opened) {
+                    return opened;
+                }
+            }
+            @Some -> { }
+        }
+
+        return self.addPane(name);
+    };
+
+    let openFile = fn (self: *mut Window, name: []u8) -> Status {
+        let data = Sys::readFile(self.gpa, name);
+
+        let size: u32 = switch data {
+            @Some -> |d| d.len,
+            @None -> 0,
+        };
+
+        let created = self.base.manager.buffer(name, size, false);
+        if core::failed(created) {
+            return created;
+        }
+
+        switch data {
+            @None -> return (@Some, "Failed to open file");
+            @Some -> |d| {
+                let target = self.base.manager.get(name);
+                switch target {
+                    @None -> return (@Some, NoBuffer);
+                    @Some -> |t| return t.assign(self.gpa, d);
+                }
+            }
+        }
+
+        return (@None, ());
+    };
+
+    let reopenFile = fn (self: *mut Window, name: []u8) -> Status {
+        let data = Sys::readFile(self.gpa, name);
+        switch data {
+            @None -> return (@Some, "Failed to open file");
+            @Some -> { }
+        }
+
+        let removed = self.base.manager.remove(name);
+        if core::failed(removed) {
+            return removed;
+        }
+
+        let created = self.base.manager.buffer(name, data.Some.len, false);
+        if core::failed(created) {
+            return created;
+        }
+
+        let target = self.base.manager.get(name);
+        switch target {
+            @None -> return (@Some, NoBuffer);
+            @Some -> |t| return t.assign(self.gpa, data.Some);
+        }
+
+        return (@None, ());
+    };
+
+    let goLineStart = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+        return pane.setpos(Position(pos.line, 1, pos.off - (pos.col - 1)));
+    };
+
+    let goLineEnd = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let pos = pane.getpos();
+        let end = Text::lineEnd(found.Some.view(), pos.off);
+        return pane.setpos(Position(pos.line, pos.col + (end - pos.off), end));
+    };
+
+    let contentOf = fn (self: *mut Window, pane: *mut BasePane) -> std::Option([]u8) {
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@None, ());
+            @Some -> { }
+        }
+
+        let view = found.Some.view();
+        return (@Some, view[0..Text::contentEnd(view)]);
+    };
+
+    let skipForward = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let content = self.contentOf(pane);
+        switch content {
+            @None -> return (@Some, "Failed to get buffer");
+            @Some -> { }
+        }
+
+        let text = content.Some;
+        let end = text.len;
+        let off: mut u32 = pos.off;
+        if off >= end {
+            return (@None, ());
+        }
+
+        let cls = Text::charClass(text[off]);
+        if cls != 0 {
+            while off < end and Text::charClass(text[off]) == cls {
+                off = off + 1;
+            }
+        }
+
+        while off < end and Text::charClass(text[off]) == 0 {
+            off = off + 1;
+        }
+
+        return pane.setpos(Text::positionAt(text, off));
+    };
+
+    let skipBackward = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let content = self.contentOf(pane);
+        switch content {
+            @None -> return (@Some, "Failed to get buffer");
+            @Some -> { }
+        }
+
+        let text = content.Some;
+        let off: mut u32 = Text::min(pos.off, text.len);
+
+        while off > 0 and Text::charClass(text[off - 1]) == 0 {
+            off = off - 1;
+        }
+
+        if off > 0 {
+            let cls = Text::charClass(text[off - 1]);
+            while off > 0 and Text::charClass(text[off - 1]) == cls {
+                off = off - 1;
+            }
+        }
+
+        return pane.setpos(Text::positionAt(text, off));
+    };
+
+    let skipToBeginning = fn (self: *mut Window) -> Status {
+        return self.activePane().setpos(Position(1, 1, 0));
+    };
+
+    let skipToEnd = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+
+        let content = self.contentOf(pane);
+        switch content {
+            @None -> return (@Some, "Failed to get buffer");
+            @Some -> { }
+        }
+
+        let text = content.Some;
+        return pane.setpos(Text::positionAt(text, text.len));
+    };
+
+    let moveLeft = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        if pos.col > 1 {
+            return pane.setpos(Position(pos.line, pos.col - 1, pos.off - 1));
+        }
+
+        return (@None, ());
+    };
+
+    let moveRight = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@None, ());
+            @Some -> { }
+        }
+
+        let next = found.Some.get(pos.off);
+        switch next {
+            @Some -> |ch| {
+                if canMoveOnto(ch) {
+                    return pane.setpos(Position(pos.line, pos.col + 1, pos.off + 1));
+                }
+            }
+            @None -> { }
+        }
+
+        return (@None, ());
+    };
+
+    let moveUp = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        if pos.line <= 1 {
+            return (@None, ());
+        }
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@None, ());
+            @Some -> { }
+        }
+
+        let text = found.Some.view();
+        let lineStart = pos.off - (pos.col - 1);
+        if lineStart < 1 {
+            return (@None, ());
+        }
+
+        let prevEnd = lineStart - 1;
+        let prevStart = Text::lineStartOf(text, prevEnd);
+        let len = prevEnd - prevStart;
+        let maxIdx: u32 = if (len > 0) len - 1 else 0;
+        let idx = Text::min(pos.col - 1, maxIdx);
+
+        return pane.setpos(Position(pos.line - 1, idx + 1, prevStart + idx));
+    };
+
+    let moveDown = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@None, ());
+            @Some -> { }
+        }
+
+        let text = found.Some.view();
+        let nl = Text::find(text, '\n', pos.off);
+        if nl == Text::NPOS {
+            return (@None, ());
+        }
+
+        let nextStart = nl + 1;
+        let nextEnd = Text::lineEnd(text, nextStart);
+        let len = nextEnd - nextStart;
+        let maxIdx: u32 = if (len > 0) len - 1 else 0;
+        let idx = Text::min(pos.col - 1, maxIdx);
+
+        return pane.setpos(Position(pos.line + 1, idx + 1, nextStart + idx));
+    };
+
+    let skipBlockForward = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let content = self.contentOf(pane);
+        switch content {
+            @None -> return (@Some, "Failed to get buffer");
+            @Some -> { }
+        }
+
+        let text = content.Some;
+        let cur: mut u32 = pos.off - (pos.col - 1);
+
+        while cur != Text::NPOS and Text::isBlank(text, cur) {
+            cur = Text::nextLine(text, cur);
+        }
+
+        while cur != Text::NPOS and !Text::isBlank(text, cur) {
+            cur = Text::nextLine(text, cur);
+        }
+
+        return pane.setpos(Text::positionAt(text, if (cur == Text::NPOS) text.len else cur));
+    };
+
+    let skipBlockBackward = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let pos = pane.getpos();
+
+        let content = self.contentOf(pane);
+        switch content {
+            @None -> return (@Some, "Failed to get buffer");
+            @Some -> { }
+        }
+
+        let text = content.Some;
+        let cur: mut u32 = Text::min(pos.off - (pos.col - 1), text.len);
+
+        while cur != Text::NPOS and Text::isBlank(text, cur) {
+            cur = Text::prevLine(text, cur);
+        }
+
+        while cur != Text::NPOS and !Text::isBlank(text, cur) {
+            cur = Text::prevLine(text, cur);
+        }
+
+        return pane.setpos(Text::positionAt(text, if (cur == Text::NPOS) 0 else cur));
+    };
+
+    let copySelection = fn (self: *mut Window, gostart: bool) -> Status {
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let pos = pane.getpos();
+        let start = Text::min(self.selectionStart.off, pos.off);
+        let end = Text::max(self.selectionStart.off, pos.off);
+        let selected = found.Some.view()[start..end];
+
+        if gostart and self.selectionStart.off < pos.off {
+            _ = pane.setpos(self.selectionStart);
+        }
+
+        let copy = self.base.manager.get("<copy>");
+        switch copy {
+            @None -> return (@Some, NoCopyBuffer);
+            @Some -> |b| return b.assign(self.gpa, selected);
+        }
+
+        return (@None, ());
+    };
+
+    let deleteSelection = fn (self: *mut Window, copy: bool) -> Status {
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let buffer = found.Some;
+        let pos = pane.getpos();
+        let start = Text::min(self.selectionStart.off, pos.off);
+        let end = Text::max(self.selectionStart.off, pos.off);
+        let total = end - start;
+
+        if copy {
+            let res = self.copySelection(false);
+            if core::failed(res) {
+                return res;
+            }
+        }
+
+        let i: mut u32 = 0;
+        while i < total {
+            let res = buffer.remove(start);
+            if core::failed(res) {
+                return res;
+            }
+            i = i + 1;
+        }
+
+        if self.selectionStart.off < pos.off {
+            _ = pane.setpos(self.selectionStart);
+        }
+
+        return (@None, ());
+    };
+
+    let pasteCopyBuffer = fn (self: *mut Window) -> Status {
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let buffer = found.Some;
+
+        let copy = self.base.manager.get("<copy>");
+        switch copy {
+            @None -> return (@Some, NoCopyBuffer);
+            @Some -> { }
+        }
+
+        let content = copy.Some.view();
+        for 0..content.len, |i| {
+            let ch = content[i];
+
+            let res = self.insertAt(buffer, pane.getpos().off, ch);
+            if core::failed(res) {
+                return res;
+            }
+
+            let pos = pane.getpos();
+            let newPos: Position = if (ch == '\n') Position(pos.line + 1, 1, pos.off + 1) else Position(pos.line, pos.col + 1, pos.off + 1);
+
+            let moved = pane.setpos(newPos);
+            if core::failed(moved) {
+                return moved;
+            }
+        }
+
+        return (@None, ());
+    };
+
+    let pushEdit = fn (self: *mut Window, edits: *mut EditList, view: []u8, start: u32, indent: bool) -> Status {
+        let count: mut u32 = 0;
+
+        if indent {
+            let empty = start >= view.len or view[start] == '\n' or Text::isTerminator(view[start]);
+            count = if (empty) 0 else ShiftWidth;
+        }
+        else {
+            while count < ShiftWidth and start + count < view.len and view[start + count] == ' ' {
+                count = count + 1;
+            }
+        }
+
+        if count > 0 {
+            return edits.push(self.gpa, Edit(start, count));
+        }
+
+        return (@None, ());
+    };
+
+    let remapOffset = fn (edits: *EditList, off: u32, indent: bool) -> u32 {
+        let added: mut u32 = 0;
+        let removed: mut u32 = 0;
+
+        let i: mut u32 = 0;
+        while i < edits.len {
+            let edit = edits.get(i);
+
+            if indent {
+                if edit.start <= off {
+                    added = added + edit.count;
+                }
+            }
+            else if off >= edit.start + edit.count {
+                removed = removed + edit.count;
+            }
+            else if off > edit.start {
+                removed = removed + (off - edit.start);
+            }
+
+            i = i + 1;
+        }
+
+        return off + added - removed;
+    };
+
+    let shiftSelection = fn (self: *mut Window, indent: bool) -> Status {
+        let pane = self.activePane();
+        let found = self.bufferOf(pane);
+        switch found {
+            @None -> return (@Some, NoBuffer);
+            @Some -> { }
+        }
+
+        let buffer = found.Some;
+        let pos = pane.getpos();
+        let lo = Text::min(self.selectionStart.off, pos.off);
+        let hi = Text::max(self.selectionStart.off, pos.off);
+
+        let edits: mut EditList = EditList::empty;
+        let view = buffer.view();
+
+        let res = self.pushEdit(edits.&, view, Text::lineStartOf(view, lo), indent);
+        if core::failed(res) {
+            return res;
+        }
+
+        let i: mut u32 = lo;
+        while i < hi and i < view.len {
+            if view[i] == '\n' {
+                let pushed = self.pushEdit(edits.&, view, i + 1, indent);
+                if core::failed(pushed) {
+                    return pushed;
+                }
+            }
+            i = i + 1;
+        }
+
+        let newStartOff = remapOffset(edits.&, self.selectionStart.off, indent);
+        let newCursorOff = remapOffset(edits.&, pos.off, indent);
+
+        let idx: mut u32 = edits.len;
+        while idx > 0 {
+            idx = idx - 1;
+            let edit = edits.&.get(idx);
+
+            let n: mut u32 = 0;
+            while n < edit.count {
+                let applied = if (indent) self.insertAt(buffer, edit.start, ' ') else buffer.remove(edit.start);
+                if core::failed(applied) {
+                    return applied;
+                }
+                n = n + 1;
+            }
+        }
+
+        let after = buffer.view();
+        self.selectionStart = Text::positionAt(after, newStartOff);
+        return pane.setpos(Text::positionAt(after, newCursorOff));
     };
 };
 
+let windowAddPane = fn (ctx: *mut void, buffer: []u8) -> Status {
+    let self: *mut Window = unsafeCast(ctx);
+    return self.addPane(buffer);
+};
 
-/*
- * Helpers
- */
+let windowRemovePane = fn (ctx: *mut void, idx: u32) -> Status {
+    let self: *mut Window = unsafeCast(ctx);
+    return self.removePane(idx);
+};
 
-let nthOccurrence = std::memory::findNth(u8);
+let windowDraw = fn (ctx: *mut void) -> Status {
+    let self: *mut Window = unsafeCast(ctx);
+    return self.draw();
+};
+
+let windowProcess = fn (ctx: *mut void) -> Status {
+    let self: *mut Window = unsafeCast(ctx);
+    return self.process();
+};
+
+let windowSwitchPane = fn (ctx: *mut void, idx: u32) -> Status {
+    let self: *mut Window = unsafeCast(ctx);
+    return self.switchPane(idx);
+};
+
+let windowClose = fn (ctx: *mut void) -> void {
+    let self: *mut Window = unsafeCast(ctx);
+    self.close();
+};
+
+let windowShouldClose = fn (ctx: *mut void) -> bool {
+    let self: *mut Window = unsafeCast(ctx);
+    return self.shouldClose();
+};
+
+let visibleRows = fn (dimy: u32) -> u32 {
+    return if (dimy >= 2) dimy - 2 else 0;
+};
 
 let computeTopLine = fn (text: []u8, line: u32, dimy: u32) -> u32 {
-    let ymax = std::math::max(u32)(dimy - 2, 0);
+    let ymax = visibleRows(dimy);
     let half = ymax / 2;
-    let total = std::memory::count(u8)(text, '\n') + 1;
-    let maxTop = if (total > ymax) total - ymax + 1 else 1;
-    return std::math::min(if (line > half) line - half else 1, maxTop);
+    let total = Text::count(text, '\n') + 1;
+    let maxTop: u32 = if (total > ymax) total - ymax + 1 else 1;
+    let wanted: u32 = if (line > half) line - half else 1;
+    return Text::min(wanted, maxTop);
 };
 
-let charClass = fn (c: u8) -> u8 {
-    if (std::ascii::isWhitespace(c)) { return 0; }
-    if (std::ascii::isAlphaNumeric(c) or c == '_') { return 1; }
-    return 2;
+let displayChar = fn (b: u8) -> u32 {
+    if b >= 32 and b < 127 {
+        return cast(b);
+    }
+
+    if b >= 128 {
+        return 63;
+    }
+
+    return 32;
 };
 
-let lineEnd = fn (text: []u8 , off: u32) -> u32 {
-    let terminators = [3]u8('\n', '\0', '\x03');
-    return std::min(
-        std::memory::findFirsOf(text[off..text.len], terminators[0..3]),
-        text.len
-    );
+let countDigits = fn (value: u32) -> u32 {
+    let digits: mut u32 = 1;
+    let rest: mut u32 = value / 10;
+    while rest > 0 {
+        digits = digits + 1;
+        rest = rest / 10;
+    }
+
+    return digits;
 };
 
-let indentAt = fn (text: []u8, off: u32) -> u32 {
-    let start = off - (off > 0 ? [&] {
-        auto const nl = text.subview(0, off).rfind('\n');
-        return nl == std::string_view::npos ? off : off - (nl + 1);
-    }() : 0);
+let putText = fn (screen: *mut TB::Screen, x: u32, y: u32, text: []u8, style: TB::Style) -> u32 {
+    let col: mut u32 = x;
+    for 0..text.len, |i| {
+        screen.put(col, y, displayChar(text[i]), style);
+        col = col + 1;
+    }
 
-    let start =
-        if (off > 0)
-            fn (text: []u8, off: u32) -> u32 {
-                return switch std::memory::findLast(u8)(text[0..off], '\n') {
-                    @Some -> |nl| off - (nl + 1),
-                    else -> off,
-                };
-            }(text, off)
-        else 0
+    return col;
+};
 
-    let end = lineEnd(text, off);
-    let line = text[start..end-start];
-    return std::math:.min(std::memory::findFirstNot(line, ' ').Some, line.len);
-}
+let putNumber = fn (screen: *mut TB::Screen, x: u32, y: u32, value: u32, style: TB::Style) -> u32 {
+    let end = x + countDigits(value);
+    let col: mut u32 = end;
+    let rest: mut u32 = value;
 
-let positionAt = fn (text: []u8, off: u32) -> core::Position {
-    let head = text[0..off];
-    let line = std::memory::count(u8)(head, '\n') + 1;
-    let nl = std::memory::findLast(u8)(head, '\n');
-    let lineStart = switch nl {
-        @None -> 0,
-        @Some -> |s| s + 1,
-    };
-    return (line, off - lineStart + 1, off);
-}
+    while col > x {
+        col = col - 1;
+        screen.put(col, y, 48 + rest % 10, style);
+        rest = rest / 10;
+    }
+
+    return end;
+};
+
+let drawRow = fn (screen: *mut TB::Screen, y: u32, lineNo: u32, marked: bool, line: []u8) -> void {
+    let digits = countDigits(lineNo);
+    let pad: u32 = if (digits < 5) 5 - digits else 0;
+
+    let x: mut u32 = 0;
+    while x < pad {
+        screen.put(x, y, 32, TB::Style::Normal);
+        x = x + 1;
+    }
+
+    x = putNumber(screen, x, y, lineNo, TB::Style::Normal);
+    screen.put(x, y, 124, TB::Style::Normal);
+    screen.put(x + 1, y, if (marked) 42 else 32, TB::Style::Normal);
+    _ = putText(screen, x + 2, y, line, TB::Style::Normal);
+};

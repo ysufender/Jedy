@@ -1,3 +1,14 @@
+import std;
+
+pub let Status = std::Option([]u8);
+
+pub let failed = fn (status: Status) -> bool {
+    return switch status {
+        @Some -> true,
+        @None -> false,
+    };
+};
+
 pub let Position = struct {
     line: u32,
     col : u32,
