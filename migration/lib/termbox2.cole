@@ -81,7 +81,7 @@ pub let Screen = struct {
 };
 
 pub let poll = fn () -> i32 {
-    let ev: tb_event = undefined;
+    let ev: mut tb_event = #(@noComptime) undefined;
     if tb_poll_event(ev.&) != 0 {
         return -1;
     }

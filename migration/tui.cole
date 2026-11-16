@@ -80,8 +80,8 @@ pub let Pane = struct {
                     BasePane(undefined, named.Ok, MarkList::empty, (1, 1, 0), 0, paneDraw, paneSetPos, paneMark, paneGoMark),
                     gpa
                 );
-                mem.base.ctx = unsafeCast(mem.&);
-                return (@Some, mem.&);
+                mem.base.ctx = unsafeCast(mem);
+                return (@Some, mem);
             }
             else -> return (@None, ());
         }
@@ -304,23 +304,22 @@ pub let Window = struct {
     };
 
     pub let process = fn (self: *mut Window) -> Status {
-        let polled = self.base.input.poll();
-        switch polled {
-            @None -> return (@None, ());
-            @Some -> { }
-        }
-
         if self.base.panes.items.len == 0 {
-            return (@Some, "No panes.");
+            self.close();
+            return (@None, ());
         }
 
-        let c = polled.Some;
-        switch self.mode {
-            @Navigation -> return self.handleNavigation(c);
-            @Input -> return self.handleInput(c);
-            @Selection -> return self.handleSelection(c);
-            @Command -> return self.handleCommand(c);
-            @Search -> return self.handleSearch(c);
+        let polled = self.base.input.poll();
+
+        switch polled {
+            @Some -> |c| switch self.mode {
+                @Navigation -> return self.handleNavigation(c);
+                @Input -> return self.handleInput(c);
+                @Selection -> return self.handleSelection(c);
+                @Command -> return self.handleCommand(c);
+                @Search -> return self.handleSearch(c);
+            }
+            else -> { }
         }
 
         return (@None, ());

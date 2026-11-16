@@ -205,7 +205,7 @@ pub let Manager = struct {
             @Some -> { }
         }
 
-        if lib::sys::writeFile(name, found.Some.view()) {
+        if lib::sys::writeFile(self.gpa, name, found.Some.view()) {
             return (@None, ());
         }
 

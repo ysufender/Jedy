@@ -7,11 +7,13 @@ let Allocator = std::memory::allocator::Allocator;
 pub let readFile = fn (gpa: Allocator, name: []u8) -> std::Option([]u8) {
     let ifstream = std::io::file::Input;
 
-    switch ifstream::open(name, false) {
+    switch ifstream::open(gpa, name, false) {
         @Ok -> |file| {
             let stream = file.stream();
 
             let res = stream.exhaust(gpa);
+            _ = stream.close();
+
             return
                 if (res.tag == @Ok) (@Some, res.Ok)
                 else (@None, ());
@@ -22,17 +24,20 @@ pub let readFile = fn (gpa: Allocator, name: []u8) -> std::Option([]u8) {
     return (@None, ());
 };
 
-pub let writeFile = fn (name: []u8, data: []u8) -> bool {
+pub let writeFile = fn (gpa: Allocator, name: []u8, data: []u8) -> bool {
     let ofstream = std::io::file::Output;
 
-    switch ofstream::open(name, false, false) {
+    switch ofstream::open(gpa, name, false, false) {
         @Some -> |file| {
             let stream = file.stream();
 
-            return switch stream.writebuffer(data) {
+            let res = switch stream.writebuffer(data) {
                 @Ok -> true,
                 else -> false,
             };
+
+            _ = stream.close();
+            return res;
         }
         @None -> { }
     }
