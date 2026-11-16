@@ -115,18 +115,27 @@ let paneDraw = fn (ctx: *mut void, dctx: *mut void) -> Status {
 
     let i: mut u32 = 0;
     while i < ymax {
-        let nl = std::memory::find(u8)(text[off..text.len], '\n');
-        let end: u32 = switch nl { @Some -> |s| s, else -> text.len };
-        let lineNo = topLine + i;
+        let remaining = text[off..text.len];
+        let nl = std::memory::find(u8)(remaining, '\n');
 
-        drawRow(context.screen, i, lineNo, hasMark(self, lineNo), text[off..end]);
+        let end: u32 = switch nl {
+            @Some -> |s| s,
+            @None -> remaining.len,
+        };
+
+        drawRow(
+            context.screen,
+            i,
+            topLine + i,
+            hasMark(self, topLine + i),
+            remaining[0..end]
+        );
 
         switch nl {
-            @None -> { break; }
-            else -> { }
+            @Some -> |s| off = off + s + 1;
+            @None -> break;
         }
 
-        off = nl.Some+ 1;
         i = i + 1;
     }
 
@@ -305,8 +314,7 @@ pub let Window = struct {
 
     pub let process = fn (self: *mut Window) -> Status {
         if self.base.panes.items.len == 0 {
-            self.close();
-            return (@None, ());
+            return (@Some, "No panes to draw.");
         }
 
         let polled = self.base.input.poll();
