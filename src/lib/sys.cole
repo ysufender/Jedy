@@ -1,7 +1,11 @@
+import std::io::memorystream;
 import std::memory::allocator;
+import std::io::directory;
 import std::io::file;
 import std;
 
+let MemoryStream = std::io::memorystream::MemoryStream;
+let Dir = std::io::directory::Dir;
 let Allocator = std::memory::allocator::Allocator;
 
 pub let readFile = fn (gpa: Allocator, name: []u8) -> std::Option([]u8) {
@@ -45,6 +49,61 @@ pub let writeFile = fn (gpa: Allocator, name: []u8, data: []u8) -> bool {
     return false;
 };
 
-pub let listDir = fn (gpa: Allocator, path: []u8) -> std::Option([]u8) {
-    return (@None, ());
+pub let listDir = fn (gpa: Allocator, path: mut []u8) -> std::Result([]u8, []u8) {
+    path = if (path.len == 0) "./" else path;
+    let len: mut u32 = 0;
+
+    switch Dir::open(gpa, path) {
+        @Some -> |dir| {
+            let iter = dir.query(gpa);
+            while true {
+                switch iter.&.next() {
+                    @Some -> |entry| {
+                        if entry.type == @Directory {
+                            len = len + 2;
+                        }
+
+                        len = len + entry.name.len + 1;
+
+                        entry.deinit(gpa);
+                    }
+                    @None -> break;
+                }
+            }
+            iter.&.reset();
+
+            let mem = switch gpa.alloc(u8)(len) {
+                @Ok -> |m| m,
+                else -> undefined,
+            };
+
+            let memoryStream = MemoryStream::init(mem);
+            let ostream = memoryStream.&.ostream();
+
+            while true {
+                switch iter.&.next() {
+                    @Some -> |entry| {
+                        if entry.type == @Directory {
+                            _ = ostream.writebuffer("> ");
+                        }
+
+                        if ostream.writebuffer(entry.name) != @Ok {
+                            dir.close();
+                            gpa.dealloc(u8)(mem);
+                            return (@Err, "Failed to query directory contents.");
+                        }
+
+                        _ = ostream.write('\n');
+                    }
+                    @None -> break;
+                }
+            }
+            dir.close();
+
+            return (@Ok, mem);
+        }
+        @None -> return (@Err, "Failed to open directory.");
+    }
+
+    return (@Err, "Unexpected failure.");
 };

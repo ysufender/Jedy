@@ -42,7 +42,7 @@ pub let Buffer = struct {
         }
 
         if buf.len != 0 {
-            std::c::memory::copy(unsafeCast(self.buffer.ptr), unsafeCast(buf.ptr), buf.len);
+            std::c::memory::copy(u8)(self.buffer, buf);
         }
 
         self.used = buf.len;

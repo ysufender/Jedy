@@ -115,7 +115,7 @@ let jedy_cell = fn (x: i32, y: i32, ch: u32, style: i32) -> i32 {
     return tb_set_cell(x, y, ch, fg, bg);
 };
 
-let tb_event    = #(@extern, @opaque) struct {
+let tb_event    = #(@extern, @struct) struct {
     key: u32,
     ch: u32,
     type: u8,

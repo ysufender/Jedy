@@ -1188,16 +1188,12 @@ pub let Window = struct {
     };
 
     let openExplorer = fn (self: *mut Window, path: []u8) -> Status {
-        let listing = Sys::listDir(self.gpa, path);
-        switch listing {
-            @None -> return (@Some, "Invalid directory path.");
-            @Some -> { }
-        }
+        let listing = switch Sys::listDir(self.gpa, path) { @Ok -> |m| m, else -> "" };
 
         let existing = self.base.manager.get("<explorer>");
         switch existing {
             @None -> {
-                let created = self.base.manager.buffer("<explorer>", listing.Some.len, true);
+                let created = self.base.manager.buffer("<explorer>", listing.len, true);
                 if core::failed(created) {
                     return created;
                 }
@@ -1211,7 +1207,7 @@ pub let Window = struct {
             @Some -> { }
         }
 
-        let assigned = found.Some.assign(self.gpa, listing.Some);
+        let assigned = found.Some.assign(self.gpa, listing);
         if core::failed(assigned) {
             return assigned;
         }
