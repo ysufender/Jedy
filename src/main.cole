@@ -53,7 +53,7 @@ let main = fn (_args: [][]u8) -> i32 {
     };
 
     arena.&.deinit();
-    return res;
+    return 0;
 };
 
 let report = fn (what: []u8, why: []u8) -> i32 {
@@ -159,5 +159,6 @@ let tuiMode = fn (args: *Args, gpa: Allocator) -> i32 {
         @Some -> |s| Console::error(s);
         else -> { }
     }
+
     return 0;
 };

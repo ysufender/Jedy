@@ -1,12 +1,12 @@
-code {
+code "
 #header_start
-#   include "termbox2.h"
+#   include \"termbox2.h\"
 #header_end
 #source_start
 #   define TB_IMPL
-#   include "termbox2.h"
+#   include \"termbox2.h\"
 #source_end
-}
+";
 
 import std;
 
@@ -115,10 +115,15 @@ let jedy_cell = fn (x: i32, y: i32, ch: u32, style: i32) -> i32 {
     return tb_set_cell(x, y, ch, fg, bg);
 };
 
-let tb_event    = #(@extern, @struct) struct {
-    key: u32,
-    ch: u32,
+let tb_event    = #(@extern, @struct, @align, sizeOf(u32)) struct {
     type: u8,
+    mod: u8,
+    key: c_ushort,
+    ch: u32,
+    w: i32,
+    h: i32,
+    x: i32,
+    y: i32,
 };
 
 let tb_init       = #(@extern) fn () -> mut c_int { };

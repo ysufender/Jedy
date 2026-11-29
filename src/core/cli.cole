@@ -63,7 +63,7 @@ pub let Args = struct {
 
     pub let mutableGet = fn (self: *mut Args, name: []u8) -> std::Option(*mut Value) {
         for 0..self.size, |i| {
-            let arg = self.args[i].&;
+            let arg = self.args[i].&; // *mut Entry
             if std::string::equals(arg.name, name) {
                 return (@Some, arg.value.&);
             }

@@ -7,9 +7,11 @@ local settings = {
 
     efile     = Efile,
 
-    cole      = "cole-v0.1.8-fast-linux-x86_64 ",
+    cole      = "cole-v0.2.2-fast-linux-x86_64 ",
     coleflags = "--supress-warnings "
-                .."-I vendor/termbox2/ "
+                .."-L vendor/termbox2/ "
+                .."-L vendor/termbox2/ "
+                .."-l termbox2 "
                 .."-I ../Cole/stdlib "
                 .."-I src/ "
                 .."-o jedy ",
@@ -32,7 +34,7 @@ local function install_termbox2()
 
     local termbox2 = {}
 
-    local file = io.open("vendor/termbox2/termbox2.h", "r")
+    local file = io.open("vendor/termbox2/libtermbox2.a", "r")
     if file then
         termbox2 = {
             Efile.Step
@@ -44,11 +46,21 @@ local function install_termbox2()
     else
         termbox2 = {
             Efile.Step
-                .init("termbox2")
-                :dependOnFiles("build.lua")
+                .init("termbox2-install")
+                :dependOnFile("build.lua")
                 :action("mkdir -p vendor/termbox2")
                 :action("echo 'Downloading termbox2...'")
                 :action("curl -fsSL https://raw.githubusercontent.com/termbox/termbox2/41ac0b673331069a036c10d4a2fd02a2552a9f04/termbox2.h -o vendor/termbox2/termbox2.h"),
+
+            Efile.Step
+                .init("termbox2-lib")
+                :dependOnStep("termbox2-install")
+                :action([[echo '#define TB_IMPL\n#include "termbox2.h"' > vendor/termbox2/termbox2.c]])
+                :action([[cd vendor/termbox2 && gcc -c termbox2.c && ar rcs libtermbox2.a termbox2.o]]),
+
+            Efile.Step
+                .init("termbox2")
+                :dependOnStep("termbox2-lib")
         }
     end
 
