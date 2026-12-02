@@ -7,7 +7,7 @@ local settings = {
 
     efile     = Efile,
 
-    cole      = "cole-v0.2.2-fast-linux-x86_64 ",
+    cole      = "cole-v0.2.3-fast-linux-x86_64 ",
     coleflags = "--supress-warnings "
                 .."-I vendor/termbox2/ "
                 .."-L vendor/termbox2/ "

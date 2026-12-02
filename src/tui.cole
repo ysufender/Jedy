@@ -144,6 +144,7 @@ let paneDraw = fn (ctx: *mut void, dctx: *mut void) -> Status {
 
 let paneSetPos = fn (ctx: *mut void, p: Position) -> Status {
     let self: *mut Pane = unsafeCast(ctx);
+
     self.base.pos = p;
     return (@None, ());
 };
