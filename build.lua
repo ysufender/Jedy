@@ -9,7 +9,7 @@ local settings = {
 
     cole      = "cole-v0.2.2-fast-linux-x86_64 ",
     coleflags = "--supress-warnings "
-                .."-L vendor/termbox2/ "
+                .."-I vendor/termbox2/ "
                 .."-L vendor/termbox2/ "
                 .."-l termbox2 "
                 .."-I ../Cole/stdlib "

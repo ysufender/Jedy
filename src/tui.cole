@@ -581,7 +581,7 @@ pub let Window = struct {
             if pos.col <= 1 {
                 if pos.line > 1 and pos.off >= 1 {
                     let res = buffer.remove(pos.off - 1);
-                    if res.tag != @Some {
+                    if core::failed(res) {
                         return (@Some, "Failed to delete");
                     }
 
@@ -653,7 +653,7 @@ pub let Window = struct {
 
             let lineStart = pos.off - (pos.col - 1);
             let firstNonSpace = std::memory::findFirstNot(u8)(buffer.view()[lineStart..buffer.view().len], ' ');
-            let indent: u32 = switch firstNonSpace { @None -> 0, @Some -> |s| s - lineStart };
+            let indent: u32 = std::math::min(u32)(Text::indentAt(buffer.view(), lineStart), pos.col - 1);
 
             let filled = self.insertRepeated(buffer, pos.off + 1, ' ', indent);
             if core::failed(filled) {
@@ -862,20 +862,21 @@ pub let Window = struct {
         if nl.tag == @None {
             return (@None, ());
         }
+        let at = pos.off + nl.Some;
 
-        let res = buffer.remove(nl.Some);
+        let res = buffer.remove(at);
         if core::failed(res) {
             return res;
         }
 
-        while nl.Some < buffer.view().len and buffer.view()[nl.Some] == ' ' {
-            let removed = buffer.remove(nl.Some);
+        while at < buffer.view().len and buffer.view()[at] == ' ' {
+            let removed = buffer.remove(at);
             if core::failed(removed) {
                 return removed;
             }
         }
 
-        return self.insertAt(buffer, nl.Some, ' ');
+        return self.insertAt(buffer, at, ' ');
     };
 
     let appendMode = fn (self: *mut Window) -> Status {
