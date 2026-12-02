@@ -1495,15 +1495,17 @@ pub let Window = struct {
         let text = content.Some;
         let cur: mut u32 = pos.off - (pos.col - 1);
 
-        while cur != Text::NPOS and Text::isBlank(text, cur) {
+        while cur < text.len and cur != Text::NPOS and Text::isBlank(text, cur) {
             cur = Text::nextLine(text, cur);
         }
 
-        while cur != Text::NPOS and !Text::isBlank(text, cur) {
+        while cur < text.len and cur != Text::NPOS and !Text::isBlank(text, cur) {
             cur = Text::nextLine(text, cur);
         }
+        
+        cur = if (cur == Text::NPOS) text.len - 1 else cur;
 
-        return pane.setpos(positionAt(text, if (cur == Text::NPOS) text.len else cur));
+        return pane.setpos(positionAt(text, cur));
     };
 
     let skipBlockBackward = fn (self: *mut Window) -> Status {
@@ -1519,11 +1521,11 @@ pub let Window = struct {
         let text = content.Some;
         let cur: mut u32 = Text::min(pos.off - (pos.col - 1), text.len);
 
-        while cur != Text::NPOS and Text::isBlank(text, cur) {
+        while cur > 0 and cur != Text::NPOS and Text::isBlank(text, cur) {
             cur = Text::prevLine(text, cur);
         }
 
-        while cur != Text::NPOS and !Text::isBlank(text, cur) {
+        while cur > 0 and cur != Text::NPOS and !Text::isBlank(text, cur) {
             cur = Text::prevLine(text, cur);
         }
 
