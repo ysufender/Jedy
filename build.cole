@@ -1,0 +1,322 @@
+import std::collections::arraylist;
+import std::memory::allocator;
+import std::io::file as File;
+import std::string;
+import std::fmt;
+import std::io;
+import std::c;
+
+import extra::build as Build;
+
+let Allocator = std::memory::allocator::Allocator;
+let ArrayList = std::collections::arraylist::ArrayList;
+
+let main = fn (args: [][]u8) -> i32 {
+    let settings: mut Settings = Settings(
+        "jedy",
+        "0.0.1",
+        "cole-v0.3.0-fast-linux-x86_64",
+        (
+            "--supress-warnings",
+            "-I",
+            "../Cole/stdlib",
+            "-I",
+            "src/",
+            "-o",
+            "jedy"
+        ),
+        (
+            (@Build, (
+                "termbox2",
+                "https://github.com/termbox/termbox2.git",
+                (
+                    (
+                        "sh",
+                        "-c",
+                        "printf '%s\\n' '#define TB_IMPL' '#include \"termbox2.h\"' > vendor/termbox2/termbox2.c"
+                    ),
+                    (
+                        "gcc",
+                        "-c",
+                        "vendor/termbox2/termbox2.c",
+                        "-o",
+                        "vendor/termbox2/termbox2.o"
+                    ),
+                    (
+                        "ar",
+                        "rcs",
+                        "vendor/termbox2/libtermbox2.a",
+                        "vendor/termbox2/termbox2.o"
+                    )
+                ),
+                ("",),
+                ("libtermbox2.a")
+            ))
+        )
+    );
+
+    let stdout = std::io::StdOut();
+    let gpa = std::c::Allocator;
+
+    let dependencies = fetchDeps(gpa, settings.&);
+
+    let compileArgs = combineFlags(
+        gpa,
+        settings.cflags,
+        ("main.cole")
+    );
+
+    let runAfterBuild = if (args.len > 1)
+        std::string::equals(args[1], "run")
+    else
+        false;
+
+    let project = Build::Project
+        ::init(gpa, settings.name)
+        .multiStep(dependencies);
+
+    let allStep: mut Build::Step = if (runAfterBuild)
+        Build::Step
+            ::init(gpa, "all", Build::Step::DefaultOptions)
+            .dependOnStep("fetch-deps")
+            .command(settings.cole, compileArgs)
+            .command("build/c/jedy", ())
+    else
+        Build::Step
+            ::init(gpa, "all", Build::Step::DefaultOptions)
+            .dependOnStep("fetch-deps")
+            .command(settings.cole, compileArgs);
+
+    project = project.step(allStep);
+
+    let cleanAll = if (args.len > 1)
+        std::string::equals(args[1], "all")
+    else
+        false;
+
+    let cleanStep: mut Build::Step = if (cleanAll)
+        Build::Step
+            ::init(gpa, "clean", Build::Step::DefaultOptions)
+            .command("rm", ("-rf", "build"))
+            .command("rm", ("-rf", "vendor"))
+    else
+        Build::Step
+            ::init(gpa, "clean", Build::Step::DefaultOptions)
+            .command("rm", ("-rf", "build"));
+
+    project = project
+        .step(cleanStep)
+        .step(Build::Step
+            ::init(gpa, "help", Build::Step::DefaultOptions)
+            .command("echo", (
+                "Available Steps:",
+                "all",
+                "clean",
+                "fetch-deps",
+                "fetch-termbox2",
+                "help"
+            )));
+
+    let target = if (args.len > 0)
+        args[0]
+    else
+        "all";
+
+    switch project.build(target) {
+        @Some -> |err| {
+            std::fmt::print(
+                "Error while building project: %",
+                ([]u8)
+            )((err), stdout);
+
+            return 1;
+        }
+
+        else -> {
+            _ = stdout.writeline("Success!");
+            return 0;
+        }
+    }
+
+    unreachable();
+};
+
+let fetchDeps = fn (
+    gpa: Allocator,
+    settings: *mut Settings
+) -> []Build::Step {
+    let StepList = ArrayList(Build::Step);
+
+    let fetchStep: mut Build::Step =
+        Build::Step::init(
+            gpa,
+            "fetch-deps",
+            Build::Step::DefaultOptions
+        );
+
+    let steps: mut StepList = StepList::empty;
+
+    for settings.dependencies, |dependency| {
+        switch dependency {
+            @Build -> |build| {
+                let depStep = concat(gpa, "fetch-", build.name);
+
+                let sourceDir = concat(
+                    gpa,
+                    concat(gpa, "vendor/", build.name),
+                    "/"
+                );
+
+                fetchStep = fetchStep.dependOnStep(depStep);
+
+                let installed: mut bool = build.link.len > 0;
+
+                for build.link, |artifact| {
+                    let path = concat(gpa, sourceDir, artifact);
+
+                    installed = installed and (File::getInfo(path).modify != 0);
+                }
+
+                installed = if (build.link.len == 0)
+                    File::getInfo(sourceDir).modify != 0
+                else
+                    installed;
+
+                let dep: mut Build::Step = if (installed)
+                    Build::Step
+                        ::init(
+                            gpa,
+                            depStep,
+                            Build::Step::DefaultOptions
+                        )
+                        .command(
+                            "echo",
+                            (build.name, "is already installed")
+                        )
+                else
+                    Build::Step
+                        ::init(gpa, depStep, (false))
+                        .dependOnFile("build.cole")
+                        .command("mkdir", ("-p", "vendor"))
+                        .command("rm", ("-rf", sourceDir))
+                        .command(
+                            "git",
+                            (
+                                "clone",
+                                build.url,
+                                "--depth=1",
+                                sourceDir
+                            )
+                        );
+
+                for build.action, |action| {
+                    dep = if (installed)
+                        dep
+                    else
+                        dep.command(
+                            action[0],
+                            action[1..action.len]
+                        );
+                }
+
+                _ = steps.&.append(gpa, dep);
+
+                for build.dirs, |dir| {
+                    let path = concat(gpa, sourceDir, dir);
+
+                    settings.cflags = combineFlags(
+                        gpa,
+                        settings.cflags,
+                        ("-I", path, "-L", path)
+                    );
+                }
+
+                settings.cflags = combineFlags(
+                    gpa,
+                    settings.cflags,
+                    ("-I", sourceDir, "-L", sourceDir)
+                );
+
+                for build.link, |artifact| {
+                    let library = artifact[3..artifact.len - 2];
+
+                    settings.cflags = combineFlags(
+                        gpa,
+                        settings.cflags,
+                        ("-l", library)
+                    );
+                }
+            }
+
+            @Link -> |link| {
+                for link, |library| {
+                    settings.cflags = combineFlags(
+                        gpa,
+                        settings.cflags,
+                        ("-l", library)
+                    );
+                }
+            }
+        }
+    }
+
+    _ = steps.&.append(gpa, fetchStep);
+
+    return steps.items;
+};
+
+let Settings = struct {
+    name: []u8,
+    version: []u8,
+    cole: []u8,
+    cflags: mut [][]u8,
+    dependencies: []Dependency
+};
+
+let Dependency = union(enum) {
+    Build: struct {
+        name: []u8,
+        url: []u8,
+        action: [][][]u8,
+        dirs: [][]u8,
+        link: [][]u8,
+    },
+
+    Link: [][]u8,
+};
+
+let combine = fn (T: type) -> *fn (Allocator, []T, []T) -> []T {
+    return fn (gpa: Allocator, s1: []T, s2: []T) -> []T {
+        let mem = gpa.alloc(T)(s1.len + s2.len).Ok;
+
+        for 0..s1.len, |i| {
+            mem[i] = s1[i];
+        }
+
+        for 0..s2.len, |i| {
+            mem[s1.len + i] = s2[i];
+        }
+
+        return mem;
+    };
+};
+
+let combineFlags = combine([]u8);
+
+let concat = fn (
+    gpa: Allocator,
+    a: []u8,
+    b: []u8
+) -> []u8 {
+    let result = gpa.alloc(u8)(a.len + b.len).Ok;
+
+    for 0..a.len, |i| {
+        result[i] = a[i];
+    }
+
+    for 0..b.len, |i| {
+        result[a.len + i] = b[i];
+    }
+
+    return result;
+};

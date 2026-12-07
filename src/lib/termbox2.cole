@@ -46,7 +46,7 @@ pub let Screen = struct {
 
     pub let init = fn () -> std::Option(Screen) {
         let res = tb_init();
-        if res == 0 { return (@Some, true); }
+        if res == 0 { return (@Some, (true)); }
         else { return (@None, ()); }
     };
 

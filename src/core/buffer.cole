@@ -146,7 +146,7 @@ pub let Manager = struct {
     pub let init = fn (gpa: Allocator) -> std::Option(mut Manager) {
         switch BufferMap::init(gpa) {
             @Some -> |map| {
-                return (@Some, gpa, map);
+                return (@Some, (gpa, map));
             }
             @None -> return (@None, ());
         }

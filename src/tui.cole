@@ -245,7 +245,7 @@ pub let Window = struct {
         );
         let err: Status = (@None, ());
 
-        return (@Some, base, gpa, false, Mode::Navigation, Position(1, 1, 0), err, screen);
+        return (@Some, (base, gpa, false, Mode::Navigation, Position(1, 1, 0), err, screen));
     };
 
     pub let bind = fn (self: *mut Window) -> void {
